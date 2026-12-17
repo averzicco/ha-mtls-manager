@@ -32,15 +32,7 @@ const STYLES = `
     margin: 0 auto;
     padding: 20px 16px 48px;
   }
-  .header-row {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 16px;
-  }
-  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+  .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .badge {
     display: inline-block;
     padding: 3px 10px;
@@ -295,6 +287,23 @@ const STYLES = `
     margin-bottom: 14px;
   }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .disclaimer {
+    margin-top: 20px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: var(--secondary-background-color, rgba(127,127,127,0.08));
+    border: 1px solid var(--divider-color, rgba(127,127,127,0.22));
+    color: var(--secondary-text-color, #9aa7b8);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .optional-local summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 14px;
+    color: var(--primary-text-color, #e6edf3);
+  }
+  a.btn { text-decoration: none; }
 `;
 
 function esc(str) {
@@ -337,6 +346,7 @@ class MtlsManagerPanel extends HTMLElement {
     this._notice = null;
     this._error = null;
     this._activeTab = "ha-link";
+    this._tabChosen = false;
     this._deviceFilter = "active";
     this._lastIssued = null; // { name, filename, password } kept in memory until dismissed
     this._pendingRevoke = null; // { id, name, backend }
@@ -413,6 +423,9 @@ class MtlsManagerPanel extends HTMLElement {
   async _refresh() {
     try {
       this._state = await this._apiJson("GET", "status");
+      if (!this._tabChosen && this._state?.cloudflare_enabled && !this._state?.ca) {
+        this._activeTab = "cloudflare";
+      }
       this._render();
     } catch (err) {
       this._error = err.message;
@@ -461,6 +474,7 @@ class MtlsManagerPanel extends HTMLElement {
           <div class="badges">
             <span class="badge ${ca ? "badge-local" : "badge-warn"}">Local CA: ${ca ? `Active (${localActiveCount})` : "Not Initialized"}</span>
             <span class="badge ${s?.cloudflare_enabled ? "badge-cf" : ""}">Cloudflare CA: ${s?.cloudflare_enabled ? `Connected (${cfActiveCount})` : "Off"}</span>
+            <a class="btn btn-xs btn-secondary" href="/config/integrations/integration/mtls_manager">Options</a>
           </div>
         </div>
 
@@ -483,58 +497,8 @@ class MtlsManagerPanel extends HTMLElement {
         ` : ""}
 
         ${!s ? '<div class="card">Loading…</div>' : `
-          <!-- 1. Local CA -->
-          <div class="card">
-            <div class="card-header">
-              <h2>Local Client CA</h2>
-              ${ca ? `
-                <div class="inline-actions">
-                  <button type="button" id="btn-dl-ca" class="btn btn-secondary">Download client-ca.pem</button>
-                  <button type="button" id="btn-refresh-crl" class="btn btn-secondary">Refresh CRL Now</button>
-                </div>
-              ` : ""}
-            </div>
-            ${!ca ? `
-              <div class="steps">
-                <div class="step"><strong>1. Initialize Client CA</strong>Generates a 10-year ECDSA P-256 CA and writes <code>${esc(caPath)}</code>.</div>
-                <div class="step"><strong>2. Configure HA or Proxy</strong>Point HA Network settings, Nginx, or Caddy to <code>${esc(caPath)}</code>.</div>
-                <div class="step"><strong>3. Issue Device .p12s</strong>Generate one-time password-protected bundles for each phone or laptop.</div>
-              </div>
-              <form id="form-init-ca" class="form-row">
-                <label>
-                  <span>CA Common Name (CN)</span>
-                  <input type="text" name="common_name" value="${esc(s.ca_common_name)}" required />
-                </label>
-                <button type="submit" class="btn btn-primary">Initialize Client CA</button>
-              </form>
-            ` : `
-              <dl class="meta-grid">
-                <div><dt>Common Name</dt><dd>${esc(ca.subject_cn)}</dd></div>
-                <div><dt>Expires</dt><dd>${esc(ca.not_after.slice(0, 10))}</dd></div>
-                <div><dt>CRL Next Update</dt><dd>${ca.crl_next_update ? esc(ca.crl_next_update.slice(0, 16).replace("T", " ") + " UTC") : "Pending"}</dd></div>
-                <div><dt>SSL Files</dt><dd>CA: ${s.ssl_ca_exists ? "OK" : "Missing"} · CRL: ${s.ssl_crl_exists ? "OK" : "Missing"}</dd></div>
-                <div class="span-full">
-                  <dt>SHA-256 Fingerprint</dt>
-                  <dd class="fp-row">
-                    <span class="mono small">${esc(ca.fingerprint_sha256)}</span>
-                    <button type="button" class="btn btn-xs btn-secondary copy-val-btn" data-copy="${esc(ca.fingerprint_sha256)}">Copy</button>
-                  </dd>
-                </div>
-              </dl>
-              <details class="danger-zone">
-                <summary>Rotate Client CA ("Revoke All Devices")</summary>
-                <p class="muted">Replaces <code>${esc(caPath)}</code> with a new CA and marks all existing Local CA devices revoked. Every existing device will need a new <code>.p12</code>. <em>(Required to revoke a lost device on unmodified Home Assistant Link 2026.12.)</em></p>
-                <form id="form-rotate-ca" class="form-row">
-                  <label><span>New CA Common Name</span><input type="text" name="common_name" value="${esc(ca.subject_cn)}" required /></label>
-                  <label class="checkbox"><input type="checkbox" name="confirm" required /><span>I understand all Local CA devices will lose access.</span></label>
-                  <button type="submit" class="btn btn-danger">Rotate CA &amp; Revoke All</button>
-                </form>
-              </details>
-            `}
-          </div>
-
-          <!-- 1b. Cloudflare Managed CA (when configured) -->
-          ${s.cloudflare_enabled ? `
+          <!-- Cloudflare Managed CA first when Cloudflare-only -->
+          ${s.cloudflare_enabled && !ca ? `
             <div class="card">
               <div class="card-header">
                 <h2>Cloudflare Managed CA <span class="badge badge-cf">Edge Revocation</span></h2>
@@ -548,7 +512,88 @@ class MtlsManagerPanel extends HTMLElement {
                 <div><dt>Usage</dt><dd>Cloudflare Free-plan mTLS + WAF rule</dd></div>
               </dl>
             </div>
-          ` : ""}
+
+            <div class="card">
+              <details class="optional-local">
+                <summary>Optional: Set up a Local Client CA (for Home Assistant Link, Nginx, or Caddy)</summary>
+                <p class="muted" style="margin-top:10px">Not required when using Cloudflare Managed CA. Initialize a 10-year ECDSA P-256 Local CA only if you also use HA Link or a self-hosted reverse proxy.</p>
+                <form id="form-init-ca" class="form-row">
+                  <label>
+                    <span>CA Common Name (CN)</span>
+                    <input type="text" name="common_name" value="${esc(s.ca_common_name)}" required />
+                  </label>
+                  <button type="submit" class="btn btn-primary">Initialize Local CA</button>
+                </form>
+              </details>
+            </div>
+          ` : `
+            <!-- 1. Local CA -->
+            <div class="card">
+              <div class="card-header">
+                <h2>Local Client CA</h2>
+                ${ca ? `
+                  <div class="inline-actions">
+                    <button type="button" id="btn-dl-ca" class="btn btn-secondary">Download client-ca.pem</button>
+                    <button type="button" id="btn-refresh-crl" class="btn btn-secondary">Refresh CRL Now</button>
+                  </div>
+                ` : ""}
+              </div>
+              ${!ca ? `
+                <div class="steps">
+                  <div class="step"><strong>1. Initialize Client CA</strong>Generates a 10-year ECDSA P-256 CA and writes <code>${esc(caPath)}</code>.</div>
+                  <div class="step"><strong>2. Configure HA or Proxy</strong>Point HA Network settings, Nginx, or Caddy to <code>${esc(caPath)}</code>.</div>
+                  <div class="step"><strong>3. Issue Device .p12s</strong>Generate one-time password-protected bundles for each phone or laptop.</div>
+                </div>
+                <form id="form-init-ca" class="form-row">
+                  <label>
+                    <span>CA Common Name (CN)</span>
+                    <input type="text" name="common_name" value="${esc(s.ca_common_name)}" required />
+                  </label>
+                  <button type="submit" class="btn btn-primary">Initialize Client CA</button>
+                </form>
+              ` : `
+                <dl class="meta-grid">
+                  <div><dt>Common Name</dt><dd>${esc(ca.subject_cn)}</dd></div>
+                  <div><dt>Expires</dt><dd>${esc(ca.not_after.slice(0, 10))}</dd></div>
+                  <div><dt>CRL Next Update</dt><dd>${ca.crl_next_update ? esc(ca.crl_next_update.slice(0, 16).replace("T", " ") + " UTC") : "Pending"}</dd></div>
+                  <div><dt>SSL Files</dt><dd>CA: ${s.ssl_ca_exists ? "OK" : "Missing"} · CRL: ${s.ssl_crl_exists ? "OK" : "Missing"}</dd></div>
+                  <div class="span-full">
+                    <dt>SHA-256 Fingerprint</dt>
+                    <dd class="fp-row">
+                      <span class="mono small">${esc(ca.fingerprint_sha256)}</span>
+                      <button type="button" class="btn btn-xs btn-secondary copy-val-btn" data-copy="${esc(ca.fingerprint_sha256)}">Copy</button>
+                    </dd>
+                  </div>
+                </dl>
+                <details class="danger-zone">
+                  <summary>Rotate Client CA ("Revoke All Devices")</summary>
+                  <p class="muted">Replaces <code>${esc(caPath)}</code> with a new CA and marks all existing Local CA devices revoked. Every existing device will need a new <code>.p12</code>. <em>(Required to revoke a lost device on unmodified Home Assistant Link 2026.12.)</em></p>
+                  <form id="form-rotate-ca" class="form-row">
+                    <label><span>New CA Common Name</span><input type="text" name="common_name" value="${esc(ca.subject_cn)}" required /></label>
+                    <label class="checkbox"><input type="checkbox" name="confirm" required /><span>I understand all Local CA devices will lose access.</span></label>
+                    <button type="submit" class="btn btn-danger">Rotate CA &amp; Revoke All</button>
+                  </form>
+                </details>
+              `}
+            </div>
+
+            <!-- 1b. Cloudflare Managed CA (when both Local CA and Cloudflare are active) -->
+            ${s.cloudflare_enabled ? `
+              <div class="card">
+                <div class="card-header">
+                  <h2>Cloudflare Managed CA <span class="badge badge-cf">Edge Revocation</span></h2>
+                  <div class="inline-actions">
+                    <button type="button" id="btn-sync-cf" class="btn btn-secondary">Sync from Cloudflare</button>
+                  </div>
+                </div>
+                <dl class="meta-grid">
+                  <div><dt>Status</dt><dd>Connected</dd></div>
+                  <div><dt>Active Cloudflare Certs</dt><dd>${cfActiveCount} active / ${cfTotalCount} total</dd></div>
+                  <div><dt>Usage</dt><dd>Cloudflare Free-plan mTLS + WAF rule</dd></div>
+                </dl>
+              </div>
+            ` : ""}
+          `}
 
           ${hasBackend ? `
             <!-- 2. Add Device -->
@@ -597,13 +642,12 @@ class MtlsManagerPanel extends HTMLElement {
             <div class="card">
               <div class="card-header">
                 <h2>Devices (${activeDevices.length} active / ${devices.length} total)</h2>
-                <div class="inline-actions">
-                  ${s.cloudflare_enabled ? '<button type="button" id="btn-sync-cf-2" class="btn btn-secondary">Sync Cloudflare</button>' : ""}
-                  ${activeDevices.length > 0 ? `
+                ${activeDevices.length > 0 ? `
+                  <div class="inline-actions">
                     <button type="button" id="btn-export-pems" class="btn btn-secondary">Export Active PEMs</button>
                     <button type="button" id="btn-export-fps" class="btn btn-secondary">Export Fingerprints</button>
-                  ` : ""}
-                </div>
+                  </div>
+                ` : ""}
               </div>
 
               ${devices.length > 0 ? `
@@ -683,6 +727,10 @@ class MtlsManagerPanel extends HTMLElement {
               <p class="muted">Cloudflare Custom WAF Rule (<strong>Block</strong>):</p>
               <div class="code-block"><pre><code>(http.host eq "ha.example.com") and (not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked)</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
             </div>
+          </div>
+
+          <div class="disclaimer">
+            <strong>Security Disclaimer:</strong> This integration provides a simplified, convenience-first Client CA so home users can adopt mTLS easily—it is not a hardened enterprise PKI or offline HSM. In Local CA mode, the CA private key is stored in Home Assistant's private <code>.storage</code> directory (included in HA backups). Device private keys and <code>.p12</code> files are generated in memory only and never stored on disk.
           </div>
         `}
       </div>
@@ -815,7 +863,6 @@ class MtlsManagerPanel extends HTMLElement {
       }
     };
     root.getElementById("btn-sync-cf")?.addEventListener("click", handleSyncCf);
-    root.getElementById("btn-sync-cf-2")?.addEventListener("click", handleSyncCf);
 
     const backendSelect = root.getElementById("select-backend");
     const backendHint = root.getElementById("backend-hint");
@@ -913,6 +960,7 @@ class MtlsManagerPanel extends HTMLElement {
       tab.addEventListener("click", () => {
         const target = tab.dataset.tab;
         this._activeTab = target;
+        this._tabChosen = true;
         root.querySelectorAll(".tab").forEach((t) => {
           const isActive = t.dataset.tab === target;
           t.classList.toggle("active", isActive);

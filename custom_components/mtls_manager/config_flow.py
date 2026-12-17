@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -49,6 +50,15 @@ def _check_ssl_dir_writable(raw_path: str) -> str | None:
     return None
 
 
+def _validate_cf_zone_id(raw_zone_id: str) -> str | None:
+    stripped = raw_zone_id.strip()
+    if not stripped:
+        return None
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", stripped):
+        return "invalid_cf_zone_id"
+    return None
+
+
 def _build_schema(defaults: dict[str, Any], *, include_token_default: bool) -> vol.Schema:
     password_selector = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
@@ -92,7 +102,9 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             if err:
                 errors[CONF_SSL_DIR] = err
-            else:
+            if zone_err := _validate_cf_zone_id(str(user_input.get(CONF_CF_ZONE_ID, ""))):
+                errors[CONF_CF_ZONE_ID] = zone_err
+            if not errors:
                 return self.async_create_entry(
                     title="mTLS Client CA Manager",
                     data=user_input,
@@ -135,7 +147,9 @@ class MtlsManagerOptionsFlow(OptionsFlow):
             )
             if err:
                 errors[CONF_SSL_DIR] = err
-            else:
+            if zone_err := _validate_cf_zone_id(str(user_input.get(CONF_CF_ZONE_ID, ""))):
+                errors[CONF_CF_ZONE_ID] = zone_err
+            if not errors:
                 updated = dict(user_input)
                 # Preserve existing Cloudflare API token if left blank in the password field
                 if not str(updated.get(CONF_CF_API_TOKEN, "")).strip() and str(

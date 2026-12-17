@@ -16,7 +16,8 @@
     },
     "error": {
       "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
-      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead)."
+      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead).",
+      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare)."
     },
     "abort": {
       "single_instance_allowed": "Only a single instance of mTLS Client CA Manager is supported."
@@ -39,7 +40,8 @@
     },
     "error": {
       "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
-      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead)."
+      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead).",
+      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare)."
     }
   }
 }
