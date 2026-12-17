@@ -12,15 +12,27 @@
           "cf_zone_id": "Cloudflare Zone ID (optional)",
           "cf_api_token": "Cloudflare API Token (optional)"
         }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Cloudflare API Token",
+        "description": "Your Cloudflare API Token was rejected (401/403). Enter a new token with **Zone → SSL and Certificates → Edit** permission.\n\n[Create Cloudflare API Token (pre-filled)]({cf_token_url})",
+        "data": {
+          "cf_api_token": "Cloudflare API Token"
+        }
       }
     },
     "error": {
       "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
       "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead).",
-      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare)."
+      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare).",
+      "cf_zone_required": "Enter your Cloudflare Zone ID when providing a Cloudflare API Token.",
+      "cf_token_required": "Enter your Cloudflare API Token when providing a Cloudflare Zone ID.",
+      "cf_invalid_auth": "Cloudflare rejected the API Token (ensure it has Zone → SSL and Certificates → Edit for this zone).",
+      "cf_cannot_connect": "Could not connect to Cloudflare API. Check network connectivity and Zone ID."
     },
     "abort": {
-      "single_instance_allowed": "Only a single instance of mTLS Client CA Manager is supported."
+      "single_instance_allowed": "Only a single instance of mTLS Client CA Manager is supported.",
+      "reauth_successful": "Cloudflare API Token updated successfully."
     }
   },
   "options": {
@@ -41,7 +53,34 @@
     "error": {
       "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
       "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead).",
-      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare)."
+      "invalid_cf_zone_id": "Cloudflare Zone ID must be a 32-character hexadecimal ID (found on your domain's Overview page in Cloudflare).",
+      "cf_zone_required": "Enter your Cloudflare Zone ID when providing a Cloudflare API Token.",
+      "cf_token_required": "Enter your Cloudflare API Token when providing a Cloudflare Zone ID.",
+      "cf_invalid_auth": "Cloudflare rejected the API Token (ensure it has Zone → SSL and Certificates → Edit for this zone).",
+      "cf_cannot_connect": "Could not connect to Cloudflare API. Check network connectivity and Zone ID."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ca_expiry": {
+        "name": "CA Expiry"
+      },
+      "active_devices": {
+        "name": "Active Devices"
+      },
+      "crl_next_update": {
+        "name": "CRL Next Update"
+      }
+    }
+  },
+  "issues": {
+    "crl_write_failed": {
+      "title": "Failed to write mTLS CRL file",
+      "description": "Could not write `client-crl.pem` to `{ssl_dir}` ({error}). Reverse proxies checking CRLs may fail-closed if the CRL expires. Check permissions or update the SSL output directory in integration options."
+    },
+    "ca_expiring_soon": {
+      "title": "mTLS Local Client CA expiring soon",
+      "description": "Your Local Client CA (`{subject_cn}`) expires in {days_remaining} day(s). Rotate the Client CA in the **mTLS CA** panel and re-issue device `.p12` certificates before it expires."
     }
   }
 }

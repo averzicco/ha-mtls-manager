@@ -9,7 +9,7 @@ from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 
-from .cloudflare import CloudflareError
+from .cloudflare import CloudflareAuthError, CloudflareError
 from .const import DOMAIN
 from .crypto import sanitize_filename
 from .manager import MtlsManager
@@ -20,6 +20,14 @@ def _get_manager(hass: HomeAssistant) -> MtlsManager | None:
     if not isinstance(domain_data, dict):
         return None
     return domain_data.get("manager")
+
+
+def _trigger_reauth(hass: HomeAssistant) -> None:
+    domain_data = hass.data.get(DOMAIN)
+    if isinstance(domain_data, dict):
+        entry = domain_data.get("entry")
+        if entry is not None and hasattr(entry, "async_start_reauth"):
+            entry.async_start_reauth(hass)
 
 
 def _require_admin(request: web.Request) -> web.Response | None:
@@ -217,6 +225,9 @@ class MtlsDevicesView(HomeAssistantView):
                 validity_days=validity_days,
                 backend=str(body.get("backend", "local")),
             )
+        except CloudflareAuthError as exc:
+            _trigger_reauth(request.app["hass"])
+            return web.json_response({"error": str(exc)}, status=401)
         except (ValueError, CloudflareError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -252,6 +263,9 @@ class MtlsDeviceRevokeView(HomeAssistantView):
             dev = await mgr.async_revoke_device(parsed_id)
         except KeyError as exc:
             return web.json_response({"error": str(exc)}, status=404)
+        except CloudflareAuthError as exc:
+            _trigger_reauth(request.app["hass"])
+            return web.json_response({"error": str(exc)}, status=401)
         except (ValueError, CloudflareError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except OSError as exc:
@@ -352,6 +366,9 @@ class MtlsCloudflareSyncView(HomeAssistantView):
             return web.json_response({"error": "Integration not loaded"}, status=503)
         try:
             summary = await mgr.async_sync_cloudflare_devices()
+        except CloudflareAuthError as exc:
+            _trigger_reauth(request.app["hass"])
+            return web.json_response({"error": str(exc)}, status=401)
         except (ValueError, CloudflareError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         return web.json_response(summary)

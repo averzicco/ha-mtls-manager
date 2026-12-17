@@ -23,7 +23,7 @@ from custom_components.mtls_manager.manager import MtlsManager
 from .conftest import InMemoryStore
 
 
-async def test_cloudflare_issue_and_revoke(tmp_path: Path) -> None:
+async def test_cloudflare_issue_and_revoke(tmp_path: Path, socket_enabled) -> None:
     cf_ca_key, cf_ca_cert = create_ca("Mock Cloudflare Managed CA")
     calls: list[tuple[str, str]] = []
 
@@ -89,7 +89,7 @@ async def test_cloudflare_issue_and_revoke(tmp_path: Path) -> None:
     assert ("DELETE", "/zones/zone-123/client_certificates/cf-cert-999") in calls
 
 
-async def test_cloudflare_error_propagates(tmp_path: Path) -> None:
+async def test_cloudflare_error_propagates(tmp_path: Path, socket_enabled) -> None:
     async def handle_err(_request: web.Request) -> web.Response:
         return web.json_response(
             {"success": False, "errors": [{"message": "Invalid token"}]},
@@ -123,7 +123,9 @@ async def test_cloudflare_error_propagates(tmp_path: Path) -> None:
             )
 
 
-async def test_cloudflare_sync_imports_existing_and_updates_revocations(tmp_path: Path) -> None:
+async def test_cloudflare_sync_imports_existing_and_updates_revocations(
+    tmp_path: Path, socket_enabled
+) -> None:
     cf_ca_key, cf_ca_cert = create_ca("Mock Cloudflare Managed CA")
     _, cert_active = sign_client_public_key_pair(cf_ca_key, cf_ca_cert, "Dashboard Phone")
     _, cert_revoked = sign_client_public_key_pair(cf_ca_key, cf_ca_cert, "Old Tablet")
