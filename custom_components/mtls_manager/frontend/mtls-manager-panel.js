@@ -379,16 +379,53 @@ class MtlsManagerPanel extends HTMLElement {
     this._deviceFilter = "active";
     this._lastIssued = null; // { name, filename, password } kept in memory until dismissed
     this._pendingRevoke = null; // { id, name, backend }
-    this._loaded = false;
+    this._unsubEvents = null;
+    this._subscribing = false;
+  }
+
+  connectedCallback() {
+    if (this._hass) {
+      this._subscribeUpdates();
+      this._refresh();
+    }
+  }
+
+  disconnectedCallback() {
+    if (typeof this._unsubEvents === "function") {
+      this._unsubEvents();
+      this._unsubEvents = null;
+    }
   }
 
   set hass(hass) {
+    const firstHass = !this._hass && Boolean(hass);
     this._hass = hass;
     const menuBtn = this.shadowRoot?.querySelector("ha-menu-button");
     if (menuBtn) menuBtn.hass = hass;
-    if (!this._loaded && hass) {
-      this._loaded = true;
+    if (firstHass && this.isConnected !== false) {
+      this._subscribeUpdates();
       this._refresh();
+    }
+  }
+
+  async _subscribeUpdates() {
+    if (this._unsubEvents || this._subscribing) return;
+    const conn = this._hass?.connection;
+    if (!conn || typeof conn.subscribeEvents !== "function") return;
+    this._subscribing = true;
+    try {
+      this._unsubEvents = await conn.subscribeEvents(() => {
+        // Avoid interrupting typing inside an input field
+        const active = this.shadowRoot?.activeElement;
+        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
+          return;
+        }
+        this._refresh();
+      }, "mtls_manager_updated");
+    } catch {
+      // Non-fatal if websocket subscription is unavailable
+    } finally {
+      this._subscribing = false;
     }
   }
 
@@ -464,23 +501,29 @@ class MtlsManagerPanel extends HTMLElement {
 
   _render() {
     const s = this._state;
-    const ca = s?.ca;
+    const localEnabled = s ? s.local_ca_enabled !== false : true;
+    const ca = localEnabled ? s?.ca : null;
     const devices = s?.devices || [];
-    const activeDevices = devices.filter((d) => d.status === "active");
-    const revokedDevices = devices.filter((d) => d.status === "revoked");
+    const visibleDevices = devices.filter(
+      (d) =>
+        (d.backend === "local" && localEnabled) ||
+        (d.backend === "cloudflare" && s?.cloudflare_enabled)
+    );
+    const activeDevices = visibleDevices.filter((d) => d.status === "active");
+    const revokedDevices = visibleDevices.filter((d) => d.status === "revoked");
     const filteredDevices =
       this._deviceFilter === "active"
         ? activeDevices
         : this._deviceFilter === "revoked"
           ? revokedDevices
-          : devices;
+          : visibleDevices;
 
     const caPath = s?.ssl_ca_path || "/config/ssl/client-ca.pem";
     const crlPath = s?.ssl_crl_path || "/config/ssl/client-crl.pem";
     const hasBackend = Boolean(ca || s?.cloudflare_enabled);
     const localActiveCount = activeDevices.filter((d) => d.backend === "local").length;
     const cfActiveCount = activeDevices.filter((d) => d.backend === "cloudflare").length;
-    const cfTotalCount = devices.filter((d) => d.backend === "cloudflare").length;
+    const cfTotalCount = visibleDevices.filter((d) => d.backend === "cloudflare").length;
     const activeBackend =
       this._selectedBackend === "cloudflare" && s?.cloudflare_enabled
         ? "cloudflare"
@@ -491,13 +534,13 @@ class MtlsManagerPanel extends HTMLElement {
             : "cloudflare";
     this._selectedBackend = activeBackend;
     const modeSummary =
-      ca && s?.cloudflare_enabled
+      localEnabled && ca && s?.cloudflare_enabled
         ? "Both <strong>Local CA</strong> (HA Link / Nginx / Caddy) and <strong>Cloudflare Managed CA</strong> (Cloudflare WAF) are active — choose which CA signs each device below."
-        : ca
+        : localEnabled && ca
           ? "Using <strong>Local CA</strong> (<code>client-ca.pem</code>) — for Home Assistant Link, Nginx, and Caddy."
           : s?.cloudflare_enabled
-            ? "Using <strong>Cloudflare Managed CA</strong> — certificates are signed &amp; revoked via Cloudflare's API (no Local CA needed)."
-            : "No CA configured yet. Initialize a <strong>Local Client CA</strong> below or add Cloudflare credentials in integration options.";
+            ? "Using <strong>Cloudflare Managed CA</strong> — certificates are signed &amp; revoked via Cloudflare's API."
+            : "No CA configured yet. Initialize a <strong>Local Client CA</strong> below or configure Cloudflare in <strong>Options</strong>.";
 
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
@@ -509,8 +552,8 @@ class MtlsManagerPanel extends HTMLElement {
         <div class="mode-banner">
           <div>${modeSummary}</div>
           <div class="badges">
-            <span class="badge ${ca ? "badge-local" : "badge-warn"}">Local CA: ${ca ? `Active (${localActiveCount})` : "Not Initialized"}</span>
-            <span class="badge ${s?.cloudflare_enabled ? "badge-cf" : ""}">Cloudflare CA: ${s?.cloudflare_enabled ? `Connected (${cfActiveCount})` : "Off"}</span>
+            ${localEnabled ? `<span class="badge ${ca ? "badge-local" : "badge-warn"}">Local CA: ${ca ? `Active (${localActiveCount})` : "Not Initialized"}</span>` : ""}
+            ${s?.cloudflare_enabled ? `<span class="badge badge-cf">Cloudflare CA: Connected (${cfActiveCount})</span>` : ""}
             <a class="btn btn-xs btn-secondary" href="/config/integrations/integration/mtls_manager">Options</a>
           </div>
         </div>
@@ -534,7 +577,7 @@ class MtlsManagerPanel extends HTMLElement {
         ` : ""}
 
         ${!s ? '<div class="card">Loading…</div>' : `
-          <!-- Cloudflare Managed CA first when Cloudflare-only -->
+          <!-- Cloudflare Managed CA first when Cloudflare-only or Local CA uninitialized -->
           ${s.cloudflare_enabled && !ca ? `
             <div class="card">
               <div class="card-header">
@@ -551,19 +594,21 @@ class MtlsManagerPanel extends HTMLElement {
               </dl>
             </div>
 
-            <div class="card">
-              <details class="optional-local">
-                <summary>Optional: Set up a Local Client CA (for Home Assistant Link, Nginx, or Caddy)</summary>
-                <p class="muted" style="margin-top:10px">Not required when using Cloudflare Managed CA. Initialize a 10-year ECDSA P-256 Local CA only if you also use HA Link or a self-hosted reverse proxy.</p>
-                <form id="form-init-ca" class="form-row">
-                  <label>
-                    <span>CA Common Name (CN)</span>
-                    <input type="text" name="common_name" value="${esc(s.ca_common_name)}" required />
-                  </label>
-                  <button type="submit" class="btn btn-primary">Initialize Local CA</button>
-                </form>
-              </details>
-            </div>
+            ${localEnabled ? `
+              <div class="card">
+                <details class="optional-local">
+                  <summary>Optional: Set up a Local Client CA (for Home Assistant Link, Nginx, or Caddy)</summary>
+                  <p class="muted" style="margin-top:10px">Not required when using Cloudflare Managed CA. Initialize a 10-year ECDSA P-256 Local CA only if you also use HA Link or a self-hosted reverse proxy.</p>
+                  <form id="form-init-ca" class="form-row">
+                    <label>
+                      <span>CA Common Name (CN)</span>
+                      <input type="text" name="common_name" value="${esc(s.ca_common_name)}" required />
+                    </label>
+                    <button type="submit" class="btn btn-primary">Initialize Local CA</button>
+                  </form>
+                </details>
+              </div>
+            ` : ""}
           ` : `
             <!-- 1. Local CA -->
             <div class="card">
@@ -640,20 +685,18 @@ class MtlsManagerPanel extends HTMLElement {
                 <h2>Add Device Certificate</h2>
                 <span class="muted">Private key is generated in memory and never stored</span>
               </div>
-              <div class="ca-switcher" role="radiogroup" aria-label="Choose Issuing CA">
-                ${ca ? `
+              ${ca && s.cloudflare_enabled ? `
+                <div class="ca-switcher" role="radiogroup" aria-label="Choose Issuing CA">
                   <button type="button" role="radio" aria-checked="${activeBackend === "local"}" class="ca-choice ${activeBackend === "local" ? "active-local" : ""}" data-backend="local">
                     <strong>Local Client CA</strong>
                     <span>Signs with <code>${esc(caPath)}</code> — for HA Link, Nginx, Caddy</span>
                   </button>
-                ` : ""}
-                ${s.cloudflare_enabled ? `
                   <button type="button" role="radio" aria-checked="${activeBackend === "cloudflare"}" class="ca-choice ${activeBackend === "cloudflare" ? "active-cf" : ""}" data-backend="cloudflare">
                     <strong>Cloudflare Managed CA</strong>
                     <span>Signs via Cloudflare API — for Cloudflare mTLS + WAF with instant edge revocation</span>
                   </button>
-                ` : ""}
-              </div>
+                </div>
+              ` : ""}
               <form id="form-add-device" class="form-grid">
                 <input type="hidden" id="input-backend" name="backend" value="${esc(activeBackend)}" />
                 <label>
@@ -682,7 +725,7 @@ class MtlsManagerPanel extends HTMLElement {
             <!-- 3. Devices -->
             <div class="card">
               <div class="card-header">
-                <h2>Devices (${activeDevices.length} active / ${devices.length} total)</h2>
+                <h2>Devices (${activeDevices.length} active / ${visibleDevices.length} total)</h2>
                 ${activeDevices.length > 0 ? `
                   <div class="inline-actions">
                     <button type="button" id="btn-export-pems" class="btn btn-secondary">Export Active PEMs</button>
@@ -691,15 +734,15 @@ class MtlsManagerPanel extends HTMLElement {
                 ` : ""}
               </div>
 
-              ${devices.length > 0 ? `
+              ${visibleDevices.length > 0 ? `
                 <div class="filter-pills" role="group" aria-label="Filter devices">
                   <button type="button" class="pill ${this._deviceFilter === "active" ? "active" : ""}" data-filter="active">Active (${activeDevices.length})</button>
                   <button type="button" class="pill ${this._deviceFilter === "revoked" ? "active" : ""}" data-filter="revoked">Revoked (${revokedDevices.length})</button>
-                  <button type="button" class="pill ${this._deviceFilter === "all" ? "active" : ""}" data-filter="all">All (${devices.length})</button>
+                  <button type="button" class="pill ${this._deviceFilter === "all" ? "active" : ""}" data-filter="all">All (${visibleDevices.length})</button>
                 </div>
               ` : ""}
 
-              ${filteredDevices.length === 0 ? `<p class="muted">${devices.length === 0 ? "No device certificates issued yet." : `No ${this._deviceFilter} devices.`}</p>` : `
+              ${filteredDevices.length === 0 ? `<p class="muted">${visibleDevices.length === 0 ? "No device certificates issued yet." : `No ${this._deviceFilter} devices.`}</p>` : `
                 <div class="table-wrap">
                   <table>
                     <thead>

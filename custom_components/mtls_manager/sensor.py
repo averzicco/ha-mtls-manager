@@ -29,13 +29,15 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     manager: MtlsManager = entry.runtime_data
-    async_add_entities(
-        [
-            MtlsCaExpiryDaysSensor(manager, entry.entry_id),
-            MtlsActiveDevicesSensor(manager, entry.entry_id),
-            MtlsCrlNextUpdateSensor(manager, entry.entry_id),
-        ]
-    )
+    entities: list[SensorEntity] = [MtlsActiveDevicesSensor(manager, entry.entry_id)]
+    if manager.local_ca_enabled:
+        entities.extend(
+            [
+                MtlsCaExpiryDaysSensor(manager, entry.entry_id),
+                MtlsCrlNextUpdateSensor(manager, entry.entry_id),
+            ]
+        )
+    async_add_entities(entities)
 
 
 class _BaseMtlsSensor(SensorEntity):

@@ -27,6 +27,7 @@ from .const import (
     CONF_CF_ZONE_ID,
     CRL_REFRESH_INTERVAL,
     DOMAIN,
+    EVENT_UPDATED,
     PANEL_ICON,
     PANEL_STATIC_URL,
     PANEL_TITLE,
@@ -90,7 +91,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
 
     def _notify_updated() -> None:
         async_dispatcher_send(hass, SIGNAL_UPDATED)
-        _sync_ca_expiry_issue(hass, manager)
+        hass.bus.async_fire(EVENT_UPDATED)
+        if manager.local_ca_enabled:
+            _sync_ca_expiry_issue(hass, manager)
+        else:
+            ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
 
     manager = MtlsManager(
         store=store,
@@ -117,7 +122,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
     else:
         ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
 
-    _sync_ca_expiry_issue(hass, manager)
+    if manager.local_ca_enabled:
+        _sync_ca_expiry_issue(hass, manager)
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
+        ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
 
     entry.runtime_data = manager
 
@@ -147,33 +156,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
         require_admin=True,
     )
 
-    # Schedule daily CRL auto-refresh + CA expiry check
-    async def _daily_crl_refresh(_now: datetime) -> None:
-        _sync_ca_expiry_issue(hass, manager)
-        try:
-            next_update = await manager.async_refresh_crl()
-            if next_update:
-                ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
-                _LOGGER.debug("Refreshed CRL (nextUpdate=%s)", next_update.isoformat())
-        except OSError as exc:
-            ir.async_create_issue(
-                hass,
-                DOMAIN,
-                "crl_write_failed",
-                is_fixable=False,
-                severity=ir.IssueSeverity.ERROR,
-                translation_key="crl_write_failed",
-                translation_placeholders={
-                    "ssl_dir": str(manager.ssl_dir),
-                    "error": str(exc.strerror or exc),
-                },
-            )
-            _LOGGER.error("Failed to write mTLS CRL to %s: %s", manager.ssl_dir, exc)
-        except Exception:
-            _LOGGER.exception("Failed to refresh mTLS CRL")
+    # Schedule daily CRL auto-refresh + CA expiry check (Local CA mode only)
+    if manager.local_ca_enabled:
+        async def _daily_crl_refresh(_now: datetime) -> None:
+            _sync_ca_expiry_issue(hass, manager)
+            try:
+                next_update = await manager.async_refresh_crl()
+                if next_update:
+                    ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
+                    _LOGGER.debug("Refreshed CRL (nextUpdate=%s)", next_update.isoformat())
+            except OSError as exc:
+                ir.async_create_issue(
+                    hass,
+                    DOMAIN,
+                    "crl_write_failed",
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.ERROR,
+                    translation_key="crl_write_failed",
+                    translation_placeholders={
+                        "ssl_dir": str(manager.ssl_dir),
+                        "error": str(exc.strerror or exc),
+                    },
+                )
+                _LOGGER.error("Failed to write mTLS CRL to %s: %s", manager.ssl_dir, exc)
+            except Exception:
+                _LOGGER.exception("Failed to refresh mTLS CRL")
 
-    unsub_crl = async_track_time_interval(hass, _daily_crl_refresh, CRL_REFRESH_INTERVAL)
-    domain_data["unsub_crl"] = unsub_crl
+        unsub_crl = async_track_time_interval(hass, _daily_crl_refresh, CRL_REFRESH_INTERVAL)
+        domain_data["unsub_crl"] = unsub_crl
 
     # Register admin-only HA services
     async def _svc_refresh_crl(_call: ServiceCall) -> None:
@@ -209,6 +219,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hass.bus.async_fire(EVENT_UPDATED)
     return True
 
 
