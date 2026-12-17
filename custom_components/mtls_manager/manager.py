@@ -530,11 +530,20 @@ class MtlsManager:
 
         return {"added": added, "updated": updated, "total_remote": len(remote_certs)}
 
+    def list_visible_devices(self) -> list[dict[str, Any]]:
+        """Return devices belonging to currently enabled CA backend(s)."""
+        return [
+            d
+            for d in self.list_devices()
+            if (d["backend"] == "local" and self.local_ca_enabled)
+            or (d["backend"] == "cloudflare" and self.cloudflare_enabled)
+        ]
+
     def export_pinned_pems(self) -> str:
-        active = [d for d in self.list_devices() if d["status"] == "active"]
+        active = [d for d in self.list_visible_devices() if d["status"] == "active"]
         return "\n".join(d["cert_pem"].strip() for d in active) + ("\n" if active else "")
 
     def export_pinned_fingerprints(self) -> str:
-        active = [d for d in self.list_devices() if d["status"] == "active"]
+        active = [d for d in self.list_visible_devices() if d["status"] == "active"]
         lines = [f"{d['fingerprint_sha256']}  # {d['name']} ({d['backend']})" for d in active]
         return "\n".join(lines) + ("\n" if lines else "")

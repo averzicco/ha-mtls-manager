@@ -113,12 +113,13 @@ class MtlsActiveDevicesSensor(_BaseMtlsSensor):
 
     @property
     def native_value(self) -> int:
-        return sum(1 for d in self._manager.list_devices() if d["status"] == "active")
+        return sum(1 for d in self._manager.list_visible_devices() if d["status"] == "active")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        devices = self._manager.list_devices()
+        devices = self._manager.list_visible_devices()
         return {
+            "ca_mode": self._manager.ca_mode,
             "total_devices": len(devices),
             "local_active": sum(
                 1 for d in devices if d["status"] == "active" and d["backend"] == "local"
