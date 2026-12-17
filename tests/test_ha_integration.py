@@ -15,6 +15,7 @@ if importlib.util.find_spec("pytest_homeassistant_custom_component") is None:
     )
 
 from homeassistant import config_entries
+from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -28,18 +29,21 @@ from custom_components.mtls_manager.const import (
     CONF_DEFAULT_VALIDITY_DAYS,
     CONF_SSL_DIR,
     DOMAIN,
+    PANEL_URL_PATH,
 )
 from custom_components.mtls_manager.diagnostics import async_get_config_entry_diagnostics
 
 
 @pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Enable loading custom_components in the test HA instance."""
+def auto_enable_custom_integrations(enable_custom_integrations, hass: HomeAssistant):
+    """Enable custom_components and satisfy frontend dependency without hass_frontend wheel."""
+    hass.config.components.add("frontend")
+    hass.data.setdefault(DATA_PANELS, {})
     yield
 
 
 async def test_setup_unload_sensors_and_diagnostics(
-    hass: HomeAssistant, tmp_path: Path
+    hass: HomeAssistant, tmp_path: Path, socket_enabled
 ) -> None:
     ssl_dir = tmp_path / "ssl"
     entry = MockConfigEntry(
@@ -56,43 +60,35 @@ async def test_setup_unload_sensors_and_diagnostics(
     )
     entry.add_to_hass(hass)
 
-    with (
-        patch(
-            "homeassistant.components.panel_custom.async_register_panel",
-            new_callable=AsyncMock,
-        ) as mock_register_panel,
-        patch("homeassistant.components.frontend.async_remove_panel") as mock_remove_panel,
-    ):
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+    # Runs REAL panel_custom.async_register_panel() & frontend.async_remove_panel()!
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
 
-        # Verify panel_custom.async_register_panel called with valid kwargs (no update=True)
-        mock_register_panel.assert_awaited_once()
-        assert "update" not in mock_register_panel.call_args.kwargs
+    assert PANEL_URL_PATH in hass.data[DATA_PANELS]
 
-        # Verify runtime_data & sensors registered
-        manager = entry.runtime_data
-        assert manager is not None
+    # Verify runtime_data & sensors registered
+    manager = entry.runtime_data
+    assert manager is not None
 
-        await manager.async_init_ca("Real HA CA")
-        await hass.async_block_till_done()
+    await manager.async_init_ca("Real HA CA")
+    await hass.async_block_till_done()
 
-        ca_sensor = hass.states.get("sensor.mtls_client_ca_manager_ca_expiry")
-        dev_sensor = hass.states.get("sensor.mtls_client_ca_manager_active_devices")
-        crl_sensor = hass.states.get("sensor.mtls_client_ca_manager_crl_next_update")
-        assert ca_sensor is not None and int(ca_sensor.state) >= 3649
-        assert dev_sensor is not None and dev_sensor.state == "0"
-        assert crl_sensor is not None and crl_sensor.state != "unknown"
+    ca_sensor = hass.states.get("sensor.mtls_client_ca_manager_ca_expiry")
+    dev_sensor = hass.states.get("sensor.mtls_client_ca_manager_active_devices")
+    crl_sensor = hass.states.get("sensor.mtls_client_ca_manager_crl_next_update")
+    assert ca_sensor is not None and int(ca_sensor.state) >= 3649
+    assert dev_sensor is not None and dev_sensor.state == "0"
+    assert crl_sensor is not None and crl_sensor.state != "unknown"
 
-        # Verify diagnostics redact secrets and never expose private key
-        diag = await async_get_config_entry_diagnostics(hass, entry)
-        assert "key_pem" not in str(diag)
-        assert diag["ca"]["subject_cn"] == "Real HA CA"
+    # Verify diagnostics redact secrets and never expose private key
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert "key_pem" not in str(diag)
+    assert diag["ca"]["subject_cn"] == "Real HA CA"
 
-        # Verify clean unload
-        assert await hass.config_entries.async_unload(entry.entry_id)
-        await hass.async_block_till_done()
-        mock_remove_panel.assert_called_once()
+    # Verify clean unload removes panel
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert PANEL_URL_PATH not in hass.data[DATA_PANELS]
 
 
 async def test_config_flow_validates_ssl_dir_and_cloudflare(
