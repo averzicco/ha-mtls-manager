@@ -985,4 +985,6 @@ class MtlsManagerPanel extends HTMLElement {
   }
 }
 
-customElements.define("mtls-manager-panel", MtlsManagerPanel);
+if (!customElements.get("mtls-manager-panel")) {
+  customElements.define("mtls-manager-panel", MtlsManagerPanel);
+}
