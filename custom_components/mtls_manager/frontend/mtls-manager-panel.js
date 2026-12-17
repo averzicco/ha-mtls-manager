@@ -62,16 +62,6 @@ const STYLES = `
     border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
     font-size: 13px;
   }
-  .backend-hint {
-    padding: 8px 12px;
-    border-radius: 8px;
-    font-size: 13px;
-    background: var(--secondary-background-color, rgba(127,127,127,0.12));
-    border-left: 3px solid #3fb950;
-  }
-  .backend-hint.cf {
-    border-left-color: #f38020;
-  }
 
   .card {
     background: var(--card-background-color, #1b222c);
@@ -781,36 +771,45 @@ class MtlsManagerPanel extends HTMLElement {
           <!-- 4. Setup Guides -->
           <div class="card">
             <h2>Setup Instructions</h2>
-            <div class="tabs" role="tablist">
-              ${[
-                ["ha-link", "Home Assistant Link"],
-                ["nginx", "Nginx / NPM"],
-                ["caddy", "Caddy"],
-                ["cloudflare", "Cloudflare WAF"],
-              ].map(([id, label]) => `
-                <button type="button" role="tab" aria-selected="${this._activeTab === id}" class="tab ${this._activeTab === id ? "active" : ""}" data-tab="${id}">${label}</button>
-              `).join("")}
-            </div>
-
-            <div class="tab-panel ${this._activeTab === "ha-link" ? "active" : ""}" data-panel="ha-link">
-              <p class="muted">In Home Assistant: <strong>Settings → System → Network</strong> → set <strong>SSL peer certificate path</strong> to:</p>
-              <div class="code-block"><pre><code>${esc(caPath)}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
-              <p class="muted">Then toggle <strong>Require client certificates for remote access</strong> (HA Link 2026.12+) and import each device's <code>.p12</code>.</p>
-            </div>
-
-            <div class="tab-panel ${this._activeTab === "nginx" ? "active" : ""}" data-panel="nginx">
-              <div class="code-block"><pre><code>ssl_verify_client on;\nssl_client_certificate ${esc(caPath)};\nssl_crl ${esc(crlPath)};</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
-              <p class="muted"><code>client-crl.pem</code> is automatically re-signed daily and immediately on device revocation.</p>
-            </div>
-
-            <div class="tab-panel ${this._activeTab === "caddy" ? "active" : ""}" data-panel="caddy">
-              <div class="code-block"><pre><code>ha.example.com {\n    tls {\n        client_auth {\n            mode require_and_verify\n            trusted_ca_cert_file ${esc(caPath)}\n        }\n    }\n    reverse_proxy homeassistant:8123\n}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
-            </div>
-
-            <div class="tab-panel ${this._activeTab === "cloudflare" ? "active" : ""}" data-panel="cloudflare">
-              <p class="muted">Cloudflare Custom WAF Rule (<strong>Block</strong>):</p>
-              <div class="code-block"><pre><code>(http.host eq "ha.example.com") and (not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked)</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
-            </div>
+            ${(() => {
+              const guideTabs = [];
+              if (localEnabled) {
+                guideTabs.push(["ha-link", "Home Assistant Link"], ["nginx", "Nginx / NPM"], ["caddy", "Caddy"]);
+              }
+              if (s.cloudflare_enabled) {
+                guideTabs.push(["cloudflare", "Cloudflare WAF"]);
+              }
+              const validIds = guideTabs.map(([id]) => id);
+              const activeTab = validIds.includes(this._activeTab) ? this._activeTab : (validIds[0] || "ha-link");
+              this._activeTab = activeTab;
+              return `
+                <div class="tabs" role="tablist">
+                  ${guideTabs.map(([id, label]) => `
+                    <button type="button" role="tab" aria-selected="${activeTab === id}" class="tab ${activeTab === id ? "active" : ""}" data-tab="${id}">${label}</button>
+                  `).join("")}
+                </div>
+                ${localEnabled ? `
+                  <div class="tab-panel ${activeTab === "ha-link" ? "active" : ""}" data-panel="ha-link">
+                    <p class="muted">In Home Assistant: <strong>Settings → System → Network</strong> → set <strong>SSL peer certificate path</strong> to:</p>
+                    <div class="code-block"><pre><code>${esc(caPath)}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <p class="muted">Then toggle <strong>Require client certificates for remote access</strong> (HA Link 2026.12+) and import each device's <code>.p12</code>.</p>
+                  </div>
+                  <div class="tab-panel ${activeTab === "nginx" ? "active" : ""}" data-panel="nginx">
+                    <div class="code-block"><pre><code>ssl_verify_client on;\nssl_client_certificate ${esc(caPath)};\nssl_crl ${esc(crlPath)};</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <p class="muted"><code>client-crl.pem</code> is automatically re-signed daily and immediately on device revocation.</p>
+                  </div>
+                  <div class="tab-panel ${activeTab === "caddy" ? "active" : ""}" data-panel="caddy">
+                    <div class="code-block"><pre><code>ha.example.com {\n    tls {\n        client_auth {\n            mode require_and_verify\n            trusted_ca_cert_file ${esc(caPath)}\n        }\n    }\n    reverse_proxy homeassistant:8123\n}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                  </div>
+                ` : ""}
+                ${s.cloudflare_enabled ? `
+                  <div class="tab-panel ${activeTab === "cloudflare" ? "active" : ""}" data-panel="cloudflare">
+                    <p class="muted">Cloudflare Custom WAF Rule (<strong>Block</strong>):</p>
+                    <div class="code-block"><pre><code>(http.host eq "ha.example.com") and (not cf.tls_client_auth.cert_verified or cf.tls_client_auth.cert_revoked)</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                  </div>
+                ` : ""}
+              `;
+            })()}
           </div>
 
           <div class="disclaimer">

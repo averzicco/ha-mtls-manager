@@ -57,6 +57,8 @@ async def async_get_config_entry_diagnostics(
             if status["ca"]
             else None
         ),
+        "ca_mode": status["ca_mode"],
+        "local_ca_enabled": status["local_ca_enabled"],
         "cloudflare_enabled": status["cloudflare_enabled"],
         "active_count": status["active_count"],
         "total_devices": len(devices_summary),

@@ -191,3 +191,20 @@ async def test_readonly_ssl_dir_returns_clear_400(tmp_path: Path, socket_enabled
             assert "/config/ssl" in body["error"]
     finally:
         ro_dir.chmod(0o755)
+
+
+def test_versions_stay_in_sync() -> None:
+    """Prevent version drift across manifest.json, const.py, and pyproject.toml."""
+    import json
+    import tomllib
+
+    from custom_components.mtls_manager.const import VERSION
+
+    repo_root = Path(__file__).resolve().parents[1]
+    manifest = json.loads(
+        (repo_root / "custom_components" / "mtls_manager" / "manifest.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert manifest["version"] == VERSION == pyproject["project"]["version"]
