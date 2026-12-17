@@ -3,9 +3,7 @@
 A lightweight, zero-container **Home Assistant Custom Integration (HACS)** that manages ECDSA P-256 mTLS Client CAs, auto-refreshed CRLs, one-time `.p12` device bundles, and Cloudflare Managed Client Certificates—directly inside Home Assistant on **HA OS, Container, Core, and Supervised**.
 
 > [!NOTE]
-> **Security Model & Disclaimer**
->
-> This integration is a **convenience-first, simplified Certificate Authority** designed to make mTLS practical for home users who would otherwise not use mTLS at all. It is **not** a hardened enterprise PKI or offline HSM setup:
+> **Security Model & Disclaimer:** This integration is a **convenience-first, simplified Certificate Authority** designed to make mTLS practical for home users who would otherwise not use mTLS at all. It is **not** a hardened enterprise PKI or offline HSM setup:
 > - In **Local CA** mode, the CA private key is stored on your Home Assistant host inside `.storage/mtls_manager` (`0600`, included in Home Assistant backups). Anyone with HA administrator/filesystem access or unencrypted HA backups can extract it.
 > - In **Cloudflare Managed CA** mode, Cloudflare holds the CA signing key on their infrastructure; your Home Assistant host only stores a single-zone scoped API token.
 > - Device private keys and `.p12` bundles are generated strictly in memory, streamed once for download, and never written to disk; all management endpoints and HA services require Home Assistant administrator privileges.
