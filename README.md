@@ -5,7 +5,7 @@ A lightweight, zero-container **Home Assistant Custom Integration (HACS)** that 
 ## Features
 
 - **ECDSA P-256 (`prime256v1`) + Python 3.13+ `VERIFY_X509_STRICT` compliant** (works across iOS, macOS, Android, Wear OS, browsers, HA Link 2026.12+, Nginx, Caddy, and Cloudflare).
-- **1-click Client CA Init & Rotate ("Revoke All Devices"):** Writes `/ssl/client-ca.pem` and `/ssl/client-crl.pem` while keeping the CA private key in Home Assistant's private `.storage/mtls_manager` (`0600`, included in HA backups).
+- **1-click Client CA Init & Rotate ("Revoke All Devices"):** Writes `/config/ssl/client-ca.pem` and `/config/ssl/client-crl.pem` while keeping the CA private key in Home Assistant's private `.storage/mtls_manager` (`0600`, included in HA backups).
 - **One-time `.p12` Device Downloads:** Private keys are generated in memory, bundled with the leaf + CA chain using a non-empty passphrase, streamed once, and never written to disk.
 - **Daily Background CRL Auto-Refresh:** Re-signs `client-crl.pem` every 24h (30-day `nextUpdate`) and immediately on revocation so reverse proxies never fail-closed from a stale CRL.
 - **Native HA Sensors & Services:**

@@ -71,7 +71,7 @@ class MtlsManager:
 
     @property
     def ssl_dir(self) -> Path:
-        return Path(self._config.get(CONF_SSL_DIR, "/ssl"))
+        return Path(self._config.get(CONF_SSL_DIR, "/config/ssl"))
 
     @property
     def ssl_ca_path(self) -> Path:

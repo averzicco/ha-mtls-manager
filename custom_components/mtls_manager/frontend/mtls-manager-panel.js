@@ -407,8 +407,8 @@ class MtlsManagerPanel extends HTMLElement {
           ? revokedDevices
           : devices;
 
-    const caPath = s?.ssl_ca_path || "/ssl/client-ca.pem";
-    const crlPath = s?.ssl_crl_path || "/ssl/client-crl.pem";
+    const caPath = s?.ssl_ca_path || "/config/ssl/client-ca.pem";
+    const crlPath = s?.ssl_crl_path || "/config/ssl/client-crl.pem";
     const hasBackend = Boolean(ca || s?.cloudflare_enabled);
 
     this.shadowRoot.innerHTML = `

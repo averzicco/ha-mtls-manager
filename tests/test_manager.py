@@ -76,7 +76,7 @@ async def test_manager_and_http_views_full_lifecycle(tmp_path: Path) -> None:
         assert ca_data["subject_cn"] == "My Home CA"
         assert "key_pem" not in ca_data  # Never leak private key!
 
-        # Verify /ssl files never contain private keys
+        # Verify ssl_dir files never contain private keys
         assert (ssl_dir / "client-ca.pem").is_file()
         assert (ssl_dir / "client-crl.pem").is_file()
         assert b"PRIVATE KEY" not in (ssl_dir / "client-ca.pem").read_bytes()
