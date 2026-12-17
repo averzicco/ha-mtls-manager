@@ -13,6 +13,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 
 from .const import (
+    CF_API_TOKEN_TEMPLATE_URL,
     CONF_CA_COMMON_NAME,
     CONF_CF_API_TOKEN,
     CONF_CF_ZONE_ID,
@@ -109,6 +110,7 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=_build_schema(defaults, include_token_default=True),
             errors=errors,
+            description_placeholders={"cf_token_url": CF_API_TOKEN_TEMPLATE_URL},
         )
 
     @staticmethod
@@ -157,4 +159,5 @@ class MtlsManagerOptionsFlow(OptionsFlow):
             step_id="init",
             data_schema=_build_schema(defaults, include_token_default=False),
             errors=errors,
+            description_placeholders={"cf_token_url": CF_API_TOKEN_TEMPLATE_URL},
         )

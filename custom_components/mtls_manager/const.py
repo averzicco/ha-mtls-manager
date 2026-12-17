@@ -5,7 +5,13 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "mtls_manager"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
+
+CF_API_TOKEN_TEMPLATE_URL = (
+    "https://dash.cloudflare.com/profile/api-tokens"
+    "?permissionGroupKeys=%5B%7B%22key%22%3A%22ssl_and_certificates%22%2C%22type%22%3A%22edit%22%7D%5D"
+    "&name=Home%20Assistant%20mTLS%20Manager"
+)
 
 STORAGE_KEY = "mtls_manager"
 STORAGE_VERSION = 1

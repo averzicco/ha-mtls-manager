@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "mTLS Client CA Manager",
-        "description": "Configure where public certificates (client-ca.pem & client-crl.pem) are written and optional Cloudflare credentials.",
+        "description": "Configure where public Local CA files (`client-ca.pem` & `client-crl.pem`) are written, and optionally connect Cloudflare Managed Client Certificates.\n\nNeed a Cloudflare token? [Create Cloudflare API Token (pre-filled with Zone → SSL and Certificates → Edit)]({cf_token_url})",
         "data": {
           "ssl_dir": "SSL output directory (default /config/ssl)",
           "ca_common_name": "Client CA Common Name (CN)",
@@ -26,7 +26,7 @@
     "step": {
       "init": {
         "title": "mTLS Client CA Manager Options",
-        "description": "Leave Cloudflare API Token blank to keep the existing token (clear Zone ID to disable Cloudflare mode).",
+        "description": "Leave Cloudflare API Token blank to keep your existing token (clear Zone ID to disable Cloudflare mode).\n\n[Create Cloudflare API Token (pre-filled with Zone → SSL and Certificates → Edit)]({cf_token_url})",
         "data": {
           "ssl_dir": "SSL output directory",
           "ca_common_name": "Client CA Common Name (CN)",

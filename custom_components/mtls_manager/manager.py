@@ -124,6 +124,14 @@ class MtlsManager:
         else:
             self._state = _empty_state()
         await self.async_sync_ssl_files()
+        if self.cloudflare_enabled:
+            try:
+                await self.async_sync_cloudflare_devices()
+            except Exception:
+                _LOGGER.warning(
+                    "Initial Cloudflare client certificate sync failed; use Sync button to retry",
+                    exc_info=True,
+                )
 
     async def _async_save(self) -> None:
         await self._store.async_save(self._state)
@@ -428,6 +436,66 @@ class MtlsManager:
             else:
                 await self._async_save()
             return updated
+
+    async def async_sync_cloudflare_devices(self) -> dict[str, int]:
+        """Fetch existing Cloudflare Client Certificates and merge into local state."""
+        if not self.cloudflare_enabled or self._cloudflare is None:
+            raise ValueError(
+                "Cloudflare backend is not configured (set Zone ID and API Token in integration options)"
+            )
+
+        remote_certs = await self._cloudflare.list_client_certificates()
+        added = 0
+        updated = 0
+
+        async with self._lock:
+            by_cf_id: dict[str, dict[str, Any]] = {
+                str(d["cf_cert_id"]): d
+                for d in self._state["devices"]
+                if d.get("backend") == "cloudflare" and d.get("cf_cert_id")
+            }
+
+            for rc in remote_certs:
+                norm_status = "active" if rc.status == "active" else "revoked"
+                existing = by_cf_id.get(rc.cf_cert_id)
+                if existing is not None:
+                    if existing["status"] != norm_status:
+                        existing["status"] = norm_status
+                        if norm_status == "revoked" and not existing.get("revoked_at"):
+                            existing["revoked_at"] = utc_now().isoformat()
+                        elif norm_status == "active":
+                            existing["revoked_at"] = None
+                        updated += 1
+                    continue
+
+                certs = split_pem_certificates(rc.cert_pem)
+                if not certs:
+                    continue
+                meta = cert_to_metadata(certs[0])
+                name = (
+                    rc.common_name
+                    or meta.subject_cn
+                    or f"Cloudflare-{rc.cf_cert_id[:8]}"
+                )
+                dev = self._append_device_locked(
+                    name=name,
+                    backend="cloudflare",
+                    meta=meta,
+                    cf_cert_id=rc.cf_cert_id,
+                    ca_fingerprint=None,
+                )
+                if norm_status == "revoked":
+                    for stored in self._state["devices"]:
+                        if stored["id"] == dev["id"]:
+                            stored["status"] = "revoked"
+                            stored["revoked_at"] = utc_now().isoformat()
+                            break
+                added += 1
+
+            if added or updated:
+                await self._async_save()
+
+        return {"added": added, "updated": updated, "total_remote": len(remote_certs)}
 
     def export_pinned_pems(self) -> str:
         active = [d for d in self.list_devices() if d["status"] == "active"]

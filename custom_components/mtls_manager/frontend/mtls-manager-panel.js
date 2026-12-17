@@ -54,6 +54,32 @@ const STYLES = `
   .badge-warn { background: rgba(210, 153, 34, 0.22); color: #d29922; }
   .badge-danger { background: rgba(248, 81, 73, 0.2); color: #f85149; }
   .badge-info { background: rgba(56, 139, 253, 0.2); color: #58a6ff; }
+  .badge-local { background: rgba(46, 160, 67, 0.18); color: #3fb950; }
+  .badge-cf { background: rgba(243, 128, 32, 0.2); color: #f38020; }
+
+  .mode-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    margin-bottom: 16px;
+    background: var(--card-background-color, #1b222c);
+    border: 1px solid var(--divider-color, rgba(127,127,127,0.3));
+    font-size: 13px;
+  }
+  .backend-hint {
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    background: var(--secondary-background-color, rgba(127,127,127,0.12));
+    border-left: 3px solid #3fb950;
+  }
+  .backend-hint.cf {
+    border-left-color: #f38020;
+  }
 
   .card {
     background: var(--card-background-color, #1b222c);
@@ -410,6 +436,18 @@ class MtlsManagerPanel extends HTMLElement {
     const caPath = s?.ssl_ca_path || "/config/ssl/client-ca.pem";
     const crlPath = s?.ssl_crl_path || "/config/ssl/client-crl.pem";
     const hasBackend = Boolean(ca || s?.cloudflare_enabled);
+    const localActiveCount = activeDevices.filter((d) => d.backend === "local").length;
+    const cfActiveCount = activeDevices.filter((d) => d.backend === "cloudflare").length;
+    const cfTotalCount = devices.filter((d) => d.backend === "cloudflare").length;
+    const defaultBackend = ca ? "local" : "cloudflare";
+    const modeSummary =
+      ca && s?.cloudflare_enabled
+        ? "Both <strong>Local CA</strong> (HA Link / Nginx / Caddy) and <strong>Cloudflare Managed CA</strong> (Cloudflare WAF) are active — choose which CA signs each device below."
+        : ca
+          ? "Using <strong>Local CA</strong> (<code>client-ca.pem</code>) — for Home Assistant Link, Nginx, and Caddy."
+          : s?.cloudflare_enabled
+            ? "Using <strong>Cloudflare Managed CA</strong> — certificates are signed &amp; revoked via Cloudflare's API (no Local CA needed)."
+            : "No CA configured yet. Initialize a <strong>Local Client CA</strong> below or add Cloudflare credentials in integration options.";
 
     this.shadowRoot.innerHTML = `
       <style>${STYLES}</style>
@@ -418,11 +456,11 @@ class MtlsManagerPanel extends HTMLElement {
         <span>mTLS Client CA Manager</span>
       </div>
       <div class="container">
-        <div class="header-row">
-          <div class="muted">ECDSA P-256 client certificates, auto-refreshed CRLs, and one-time <code>.p12</code> exports</div>
+        <div class="mode-banner">
+          <div>${modeSummary}</div>
           <div class="badges">
-            <span class="badge ${ca ? "badge-ok" : "badge-warn"}">Local CA: ${ca ? "Active" : "Not Initialized"}</span>
-            <span class="badge ${s?.cloudflare_enabled ? "badge-ok" : ""}">Cloudflare: ${s?.cloudflare_enabled ? "Connected" : "Off"}</span>
+            <span class="badge ${ca ? "badge-local" : "badge-warn"}">Local CA: ${ca ? `Active (${localActiveCount})` : "Not Initialized"}</span>
+            <span class="badge ${s?.cloudflare_enabled ? "badge-cf" : ""}">Cloudflare CA: ${s?.cloudflare_enabled ? `Connected (${cfActiveCount})` : "Off"}</span>
           </div>
         </div>
 
@@ -495,6 +533,23 @@ class MtlsManagerPanel extends HTMLElement {
             `}
           </div>
 
+          <!-- 1b. Cloudflare Managed CA (when configured) -->
+          ${s.cloudflare_enabled ? `
+            <div class="card">
+              <div class="card-header">
+                <h2>Cloudflare Managed CA <span class="badge badge-cf">Edge Revocation</span></h2>
+                <div class="inline-actions">
+                  <button type="button" id="btn-sync-cf" class="btn btn-secondary">Sync from Cloudflare</button>
+                </div>
+              </div>
+              <dl class="meta-grid">
+                <div><dt>Status</dt><dd>Connected</dd></div>
+                <div><dt>Active Cloudflare Certs</dt><dd>${cfActiveCount} active / ${cfTotalCount} total</dd></div>
+                <div><dt>Usage</dt><dd>Cloudflare Free-plan mTLS + WAF rule</dd></div>
+              </dl>
+            </div>
+          ` : ""}
+
           ${hasBackend ? `
             <!-- 2. Add Device -->
             <div class="card">
@@ -508,10 +563,10 @@ class MtlsManagerPanel extends HTMLElement {
                   <input type="text" name="name" placeholder="e.g. Alex iPhone 16" required maxlength="64" />
                 </label>
                 <label>
-                  <span>Issuing Backend</span>
-                  <select name="backend">
-                    ${ca ? '<option value="local">Local CA (client-ca.pem)</option>' : ""}
-                    ${s.cloudflare_enabled ? '<option value="cloudflare">Cloudflare Managed CA (Edge Revocation)</option>' : ""}
+                  <span>Issuing CA</span>
+                  <select id="select-backend" name="backend">
+                    ${ca ? '<option value="local">Local CA (HA Link / Nginx / Caddy)</option>' : ""}
+                    ${s.cloudflare_enabled ? '<option value="cloudflare">Cloudflare Managed CA (Cloudflare mTLS + WAF)</option>' : ""}
                   </select>
                 </label>
                 <label>
@@ -526,6 +581,13 @@ class MtlsManagerPanel extends HTMLElement {
                   </div>
                 </label>
                 <div class="span-full">
+                  <div id="backend-hint" class="backend-hint ${defaultBackend === "cloudflare" ? "cf" : ""}">
+                    ${defaultBackend === "cloudflare"
+                      ? "<strong>Cloudflare Managed CA:</strong> Generates an ECDSA P-256 key &amp; CSR locally, signs it via Cloudflare's API, and supports instant edge revocation."
+                      : `<strong>Local CA:</strong> Signs with your local ECDSA P-256 CA (<code>${esc(caPath)}</code>) for Home Assistant Link, Nginx, or Caddy.`}
+                  </div>
+                </div>
+                <div class="span-full">
                   <button type="submit" class="btn btn-primary">Generate &amp; Download .p12</button>
                 </div>
               </form>
@@ -535,12 +597,13 @@ class MtlsManagerPanel extends HTMLElement {
             <div class="card">
               <div class="card-header">
                 <h2>Devices (${activeDevices.length} active / ${devices.length} total)</h2>
-                ${activeDevices.length > 0 ? `
-                  <div class="inline-actions">
+                <div class="inline-actions">
+                  ${s.cloudflare_enabled ? '<button type="button" id="btn-sync-cf-2" class="btn btn-secondary">Sync Cloudflare</button>' : ""}
+                  ${activeDevices.length > 0 ? `
                     <button type="button" id="btn-export-pems" class="btn btn-secondary">Export Active PEMs</button>
                     <button type="button" id="btn-export-fps" class="btn btn-secondary">Export Fingerprints</button>
-                  </div>
-                ` : ""}
+                  ` : ""}
+                </div>
               </div>
 
               ${devices.length > 0 ? `
@@ -564,7 +627,7 @@ class MtlsManagerPanel extends HTMLElement {
                             <strong>${esc(d.name)}</strong>
                             <div class="muted small mono">#${d.id}</div>
                           </td>
-                          <td><span class="badge ${d.backend === "cloudflare" ? "badge-info" : ""}">${esc(d.backend)}</span></td>
+                          <td><span class="badge ${d.backend === "cloudflare" ? "badge-cf" : "badge-local"}">${d.backend === "cloudflare" ? "Cloudflare CA" : "Local CA"}</span></td>
                           <td><span class="badge ${d.status === "active" ? "badge-ok" : "badge-danger"}">${esc(d.status)}</span></td>
                           <td class="nowrap">${esc(d.expires_at.slice(0, 10))}</td>
                           <td class="mono small">
@@ -736,6 +799,36 @@ class MtlsManagerPanel extends HTMLElement {
     root.getElementById("btn-export-fps")?.addEventListener("click", () =>
       handleDownload("export/pinned-fingerprints.txt", "pinned-client-fingerprints.txt")
     );
+
+    const handleSyncCf = async (e) => {
+      this._notice = this._error = null;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Syncing…";
+      try {
+        const res = await this._apiJson("POST", "cloudflare/sync");
+        this._notice = `Synced with Cloudflare (${res.total_remote} found: ${res.added} imported, ${res.updated} updated).`;
+        await this._refresh();
+      } catch (err) {
+        this._error = err.message;
+        this._render();
+      }
+    };
+    root.getElementById("btn-sync-cf")?.addEventListener("click", handleSyncCf);
+    root.getElementById("btn-sync-cf-2")?.addEventListener("click", handleSyncCf);
+
+    const backendSelect = root.getElementById("select-backend");
+    const backendHint = root.getElementById("backend-hint");
+    if (backendSelect && backendHint) {
+      backendSelect.addEventListener("change", () => {
+        const isCf = backendSelect.value === "cloudflare";
+        backendHint.classList.toggle("cf", isCf);
+        const caPath = this._state?.ssl_ca_path || "/config/ssl/client-ca.pem";
+        backendHint.innerHTML = isCf
+          ? "<strong>Cloudflare Managed CA:</strong> Generates an ECDSA P-256 key &amp; CSR locally, signs it via Cloudflare's API, and supports instant edge revocation."
+          : `<strong>Local CA:</strong> Signs with your local ECDSA P-256 CA (<code>${esc(caPath)}</code>) for Home Assistant Link, Nginx, or Caddy.`;
+      });
+    }
 
     root.getElementById("btn-gen-pw")?.addEventListener("click", () => {
       const inp = root.getElementById("p12-pw");
