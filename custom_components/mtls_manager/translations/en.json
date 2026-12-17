@@ -5,7 +5,7 @@
         "title": "mTLS Client CA Manager",
         "description": "Configure where public certificates (client-ca.pem & client-crl.pem) are written and optional Cloudflare credentials.",
         "data": {
-          "ssl_dir": "SSL output directory (default /ssl on HA OS)",
+          "ssl_dir": "SSL output directory (default /config/ssl)",
           "ca_common_name": "Client CA Common Name (CN)",
           "default_cert_validity_days": "Default device cert validity (days)",
           "crl_validity_days": "CRL validity window (days)",
@@ -15,7 +15,8 @@
       }
     },
     "error": {
-      "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments."
+      "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
+      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead)."
     },
     "abort": {
       "single_instance_allowed": "Only a single instance of mTLS Client CA Manager is supported."
@@ -37,7 +38,8 @@
       }
     },
     "error": {
-      "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments."
+      "invalid_ssl_dir": "SSL output directory must be an absolute path without '..' segments.",
+      "ssl_dir_not_writable": "Directory is not writable (note: /ssl is read-only inside Home Assistant Core on HA OS; use /config/ssl instead)."
     }
   }
 }
