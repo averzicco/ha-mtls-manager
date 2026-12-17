@@ -224,6 +224,7 @@ class MtlsDevicesView(HomeAssistantView):
                 password=str(body.get("password", "")),
                 validity_days=validity_days,
                 backend=str(body.get("backend", "local")),
+                legacy_p12=bool(body.get("legacy_p12", False)),
             )
         except CloudflareAuthError as exc:
             _trigger_reauth(request.app["hass"])

@@ -208,3 +208,36 @@ def test_versions_stay_in_sync() -> None:
     )
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     assert manifest["version"] == VERSION == pyproject["project"]["version"]
+
+
+async def test_next_expiring_device_and_legacy_p12(tmp_path: Path) -> None:
+    """get_next_expiring_device returns soonest active device and legacy_p12 builds valid bundle."""
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    manager = MtlsManager(
+        store=InMemoryStore(),
+        config={CONF_SSL_DIR: str(tmp_path)},
+    )
+    await manager.async_load()
+    assert manager.get_next_expiring_device() is None
+
+    await manager.async_init_ca("Expiry Test CA", rotate=False)
+    dev_long, _, _ = await manager.async_issue_device(
+        name="Long Cert", password="pw1", validity_days=365
+    )
+    dev_short, legacy_bytes, _ = await manager.async_issue_device(
+        name="Short Cert", password="pw2", validity_days=10, legacy_p12=True
+    )
+    key, cert, _ = pkcs12.load_key_and_certificates(legacy_bytes, b"pw2")
+    assert key is not None and cert is not None
+
+    nxt = manager.get_next_expiring_device()
+    assert nxt is not None
+    assert nxt[0]["id"] == dev_short["id"]
+    assert 8 <= nxt[1] <= 10
+
+    await manager.async_revoke_device(dev_short["id"])
+    nxt_after = manager.get_next_expiring_device()
+    assert nxt_after is not None
+    assert nxt_after[0]["id"] == dev_long["id"]
+    assert nxt_after[1] >= 360

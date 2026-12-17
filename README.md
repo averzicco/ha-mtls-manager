@@ -18,7 +18,7 @@ During setup (and anytime under **Options**), choose which CA mode fits your rem
 | Mode | Best For | Instant Per-Device Revocation |
 | :--- | :--- | :--- |
 | **Cloudflare Managed CA only** | Proxying HA through **Cloudflare (Free plan)** with mTLS + WAF | Yes — instant revocation at Cloudflare edge |
-| **Local Client CA only** | **Home Assistant Link (2026.12+)**, **Nginx / NPM**, **Caddy**, **Traefik**, **HAProxy** | Yes on Nginx/Caddy via auto-refreshed CRL; on HA Link 2026.12 use **Rotate CA** |
+| **Local Client CA only** | **Home Assistant Link (2026.12+)**, **Nginx / NPM**, **Caddy**, **Traefik**, **HAProxy** | Yes via auto-refreshed CRL on Nginx/HAProxy (with reload) and Caddy (`caddy-revocation-validator`, reload-free); on stock Caddy / HA Link 2026.12 use **Rotate CA** |
 | **Both Local CA & Cloudflare** | Using both Cloudflare and a local proxy / HA Link | Per-backend |
 
 ---
@@ -72,29 +72,74 @@ Copy `custom_components/mtls_manager` into `<config>/custom_components/mtls_mana
 
 ---
 
-### Option C: Nginx / Nginx Proxy Manager / Caddy
+### Option C: Reverse Proxies (Nginx / NPM / Caddy / Traefik / HAProxy)
 
-- **Nginx / Nginx Proxy Manager** (mount HA's `/config/ssl` or copy the files):
+> [!IMPORTANT]
+> **Home Assistant `trusted_proxies`:** Whenever a reverse proxy terminates TLS in front of Home Assistant, add your proxy's IP/subnet to `configuration.yaml` (otherwise Home Assistant rejects proxied requests with `400 Bad Request`):
+> ```yaml
+> http:
+>   use_x_forwarded_for: true
+>   trusted_proxies:
+>     - 172.30.33.0/24  # Adjust to your proxy/Docker network
+> ```
+
+- **Nginx / Nginx Proxy Manager** (mount HA's `/config/ssl` or copy the files; keep WebSocket `Upgrade`/`Connection` headers enabled):
   ```nginx
   ssl_verify_client on;
   ssl_client_certificate /config/ssl/client-ca.pem;
   ssl_crl /config/ssl/client-crl.pem;
   ```
-  `client-crl.pem` is automatically re-signed every 24 hours (30-day `nextUpdate`) and immediately on device revocation so Nginx never fails-closed from a stale CRL.
+  - `client-crl.pem` is automatically re-signed every 24 hours (30-day `nextUpdate`) and immediately on device revocation.
+  - **Reload required:** Nginx loads `client-ca.pem` and `client-crl.pem` into memory once at startup/reload. Run `nginx -s reload` (graceful, zero downtime) after revoking a device or rotating the CA—or automate it with a Home Assistant automation listening to the `mtls_manager_updated` event.
 
-- **Caddy:**
+- **Caddy (v2.8+):**
   ```caddyfile
   ha.example.com {
       tls {
           client_auth {
               mode require_and_verify
-              trusted_ca_cert_file /config/ssl/client-ca.pem
+              trust_pool file /config/ssl/client-ca.pem
           }
       }
       reverse_proxy homeassistant:8123
   }
   ```
-  *(You can also use **Export Active PEMs** or **Export Fingerprints** in the panel for pinned-cert allowlists.)*
+  - Stock Caddy does not check `client-crl.pem` natively; revoke via **Rotate Client CA** (or **Export Active PEMs** / **Export Fingerprints**).
+  - For **automatic, reload-free CRL enforcement** in Caddy, build Caddy with [`caddy-revocation-validator`](https://github.com/gr33nbl00d/caddy-revocation-validator) (`xcaddy build --with github.com/gr33nbl00d/caddy-revocation-validator`) and add inside `client_auth`:
+    ```caddyfile
+    verifier revocation {
+        mode crl_only
+        crl_config {
+            work_dir /tmp
+            storage_type memory
+            update_interval 1m
+            signature_validation_mode verify
+            crl_file /config/ssl/client-crl.pem
+            trusted_signature_cert_file /config/ssl/client-ca.pem
+        }
+    }
+    ```
+
+- **Traefik (v2 / v3):**
+  ```yaml
+  tls:
+    options:
+      mtls:
+        clientAuth:
+          caFiles:
+            - /config/ssl/client-ca.pem
+          clientAuthType: RequireAndVerifyClientCert
+  ```
+  Attach `tls.options: mtls@file` to your Home Assistant router.
+
+- **HAProxy:**
+  ```haproxy
+  bind *:443 ssl crt /etc/ssl/server.pem ca-file /config/ssl/client-ca.pem crl-file /config/ssl/client-crl.pem verify required
+  ```
+  Reload HAProxy after revoking or rotating to pick up the updated CRL/CA.
+
+> [!TIP]
+> **LAN Devices, Cast & Webhooks:** Enforcing mTLS globally on your external hostname will block devices without client certificates (Nest Hubs, wall tablets, or third-party webhooks like Alexa/Google Assistant). Keep an internal LAN URL (or split DNS) for local devices, and exempt webhook paths (e.g., `/api/webhook/*`) in your Cloudflare WAF rule or proxy config if needed.
 
 ---
 
@@ -122,7 +167,7 @@ Copy `custom_components/mtls_manager` into `<config>/custom_components/mtls_mana
   Install as a **VPN & app user certificate**, then delete `/sdcard/Download/watch.p12`.
 
 ### iOS, macOS & Apple Watch
-- **iOS / Apple Watch:** Transfer the `.p12` to your iPhone (AirDrop / Files) and import it directly inside the **Home Assistant iOS Companion App** (or install as a profile for Safari). Apple Watch uses the paired iPhone's Companion App credentials.
+- **iOS / Apple Watch:** Transfer the `.p12` to your iPhone (AirDrop / Files) and import it **directly inside the Home Assistant iOS Companion App** under **Settings → Companion App → Server → Client Certificate** *(installing an iOS configuration profile alone does not grant the Companion App access to the client certificate)*. Apple Watch uses the paired iPhone's Companion App credentials.
 - **macOS:** Double-click the `.p12` to import it into **Keychain Access** (login keychain) using the export password.
 
 ### Desktop Browsers (Firefox & Chrome)
@@ -134,7 +179,8 @@ Copy `custom_components/mtls_manager` into `<config>/custom_components/mtls_mana
 ## Revoking Lost or Old Devices
 
 - **Cloudflare Managed CA:** Click **Revoke** next to the device in the **mTLS CA** panel — Cloudflare revokes it at the edge immediately.
-- **Nginx / Caddy / HAProxy (Local CA):** Click **Revoke** — `client-crl.pem` is immediately re-signed with the revoked serial.
+- **Nginx / HAProxy (Local CA):** Click **Revoke** (`client-crl.pem` is re-signed immediately), then reload your proxy (`nginx -s reload` / HAProxy reload) so it picks up the updated CRL.
+- **Caddy (Local CA):** With `caddy-revocation-validator`, Caddy picks up `client-crl.pem` automatically on `update_interval` with no reload. On stock Caddy, use **Rotate Client CA**.
 - **Home Assistant Link (2026.12):** Unmodified HA Link does not yet check CRLs. To immediately cut off a lost device, expand **Rotate Client CA ("Revoke All Devices")** and re-issue `.p12` files for your remaining devices.
 
 ---
@@ -143,13 +189,15 @@ Copy `custom_components/mtls_manager` into `<config>/custom_components/mtls_mana
 
 - **Sensors** (grouped under the *mTLS Client CA Manager* device):
   - `Active Devices` (always enabled)
+  - `Next Device Expiry` (days remaining until the soonest-expiring active device cert — always enabled)
   - `CA Expiry` (days remaining — Local CA modes only)
   - `CRL Next Update` (timestamp — Local CA modes only)
+- **Events:** Fires `mtls_manager_updated` on the Home Assistant event bus whenever CA, CRL, or device state changes (can be used to trigger an Nginx reload automation).
 - **Admin-only Services:**
   - `mtls_manager.refresh_crl`
   - `mtls_manager.revoke_device` (pass `device_id` shown as `#id` in the Devices table)
   - `mtls_manager.rotate_ca`
-- **Repairs & Reauth:** Automatically prompts Reauth if a Cloudflare API token is rejected (`401/403`), and raises Repair issues if CRL writing fails or the Local CA expires within 30 days.
+- **Repairs & Reauth:** Automatically prompts Reauth if a Cloudflare API token is rejected (`401/403`), and raises Repair issues if CRL writing fails, the Local CA expires within 30 days, or any active device certificate expires within 30 days.
 - **Diagnostics:** Download a redacted diagnostic report from **Settings → Devices & Services → mTLS Client CA Manager → ⋮ → Download diagnostics** (API tokens, Zone IDs, and private keys are never included).
 
 ---
@@ -159,5 +207,11 @@ Copy `custom_components/mtls_manager` into `<config>/custom_components/mtls_mana
 - **Cloudflare returns `403` / authentication error:**
   - Double-check you pasted the **Zone ID** (not the Account ID right below it on Cloudflare's Overview page).
   - Verify your token has `Zone → SSL and Certificates → Edit` AND **Zone Resources** includes your domain.
+- **Intermittent mTLS failures or missing cert prompts behind Cloudflare:**
+  - Try disabling **HTTP/3 (with QUIC)** under **Network** in your Cloudflare Dashboard—QUIC can intermittently break client certificate prompts on mobile WebViews and Chromium.
+- **Older Android (< 12) rejects `.p12` import (`id-PBKDF2` / unsupported algorithm):**
+  - Re-issue the device certificate with **Legacy .p12 encryption (older Android < 12)** checked in the Add Device form.
+- **`400 Bad Request` when connecting through Nginx / Caddy / Traefik / HAProxy:**
+  - Add your reverse proxy's IP/subnet to `http: trusted_proxies:` in Home Assistant's `configuration.yaml` (see Option C above).
 - **UI didn't update after upgrading in HACS:**
   - Updating a custom integration in HACS requires a **full Home Assistant restart** (*Settings → System → ⋮ → Restart Home Assistant*) followed by a browser hard refresh (`Ctrl+Shift+R`).

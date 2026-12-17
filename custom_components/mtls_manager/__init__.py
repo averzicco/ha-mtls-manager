@@ -48,8 +48,33 @@ _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR]
 CA_EXPIRY_WARNING_DAYS = 30
+DEVICE_EXPIRY_WARNING_DAYS = 30
 
 type MtlsConfigEntry = ConfigEntry[MtlsManager]
+
+
+def _sync_device_expiry_issue(hass: HomeAssistant, manager: MtlsManager) -> None:
+    """Create or clear a Repair issue if any active device cert expires within 30 days."""
+    nxt = manager.get_next_expiring_device()
+    if nxt is None:
+        ir.async_delete_issue(hass, DOMAIN, "device_expiring_soon")
+        return
+    dev, days_remaining = nxt
+    if days_remaining <= DEVICE_EXPIRY_WARNING_DAYS:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "device_expiring_soon",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="device_expiring_soon",
+            translation_placeholders={
+                "device_name": str(dev["name"]),
+                "days_remaining": str(days_remaining),
+            },
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "device_expiring_soon")
 
 
 def _sync_ca_expiry_issue(hass: HomeAssistant, manager: MtlsManager) -> None:
@@ -96,6 +121,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
             _sync_ca_expiry_issue(hass, manager)
         else:
             ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
+        _sync_device_expiry_issue(hass, manager)
 
     manager = MtlsManager(
         store=store,
@@ -127,6 +153,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
     else:
         ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
         ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
+    _sync_device_expiry_issue(hass, manager)
 
     entry.runtime_data = manager
 
@@ -156,34 +183,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool
         require_admin=True,
     )
 
-    # Schedule daily CRL auto-refresh + CA expiry check (Local CA mode only)
-    if manager.local_ca_enabled:
-        async def _daily_crl_refresh(_now: datetime) -> None:
-            _sync_ca_expiry_issue(hass, manager)
-            try:
-                next_update = await manager.async_refresh_crl()
-                if next_update:
-                    ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
-                    _LOGGER.debug("Refreshed CRL (nextUpdate=%s)", next_update.isoformat())
-            except OSError as exc:
-                ir.async_create_issue(
-                    hass,
-                    DOMAIN,
-                    "crl_write_failed",
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.ERROR,
-                    translation_key="crl_write_failed",
-                    translation_placeholders={
-                        "ssl_dir": str(manager.ssl_dir),
-                        "error": str(exc.strerror or exc),
-                    },
-                )
-                _LOGGER.error("Failed to write mTLS CRL to %s: %s", manager.ssl_dir, exc)
-            except Exception:
-                _LOGGER.exception("Failed to refresh mTLS CRL")
+    # Schedule daily maintenance: device expiry check (all modes) + CRL auto-refresh (Local CA)
+    async def _daily_maintenance(_now: datetime) -> None:
+        _sync_device_expiry_issue(hass, manager)
+        if not manager.local_ca_enabled:
+            return
+        _sync_ca_expiry_issue(hass, manager)
+        try:
+            next_update = await manager.async_refresh_crl()
+            if next_update:
+                ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
+                _LOGGER.debug("Refreshed CRL (nextUpdate=%s)", next_update.isoformat())
+        except OSError as exc:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                "crl_write_failed",
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="crl_write_failed",
+                translation_placeholders={
+                    "ssl_dir": str(manager.ssl_dir),
+                    "error": str(exc.strerror or exc),
+                },
+            )
+            _LOGGER.error("Failed to write mTLS CRL to %s: %s", manager.ssl_dir, exc)
+        except Exception:
+            _LOGGER.exception("Failed to refresh mTLS CRL")
 
-        unsub_crl = async_track_time_interval(hass, _daily_crl_refresh, CRL_REFRESH_INTERVAL)
-        domain_data["unsub_crl"] = unsub_crl
+    unsub_crl = async_track_time_interval(hass, _daily_maintenance, CRL_REFRESH_INTERVAL)
+    domain_data["unsub_crl"] = unsub_crl
 
     # Register admin-only HA services
     async def _svc_refresh_crl(_call: ServiceCall) -> None:

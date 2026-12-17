@@ -191,6 +191,22 @@ class MtlsManager:
                 return dict(d)
         return None
 
+    def get_next_expiring_device(self) -> tuple[dict[str, Any], int] | None:
+        """Return (device, days_remaining) for the soonest-expiring active visible device."""
+        now = utc_now()
+        soonest: tuple[dict[str, Any], int] | None = None
+        for dev in self.list_visible_devices():
+            if dev.get("status") != "active" or not dev.get("expires_at"):
+                continue
+            try:
+                expires = datetime.fromisoformat(dev["expires_at"])
+            except ValueError:
+                continue
+            days = max(0, int((expires - now).total_seconds() // 86400))
+            if soonest is None or days < soonest[1]:
+                soonest = (dev, days)
+        return soonest
+
     def get_status(self) -> dict[str, Any]:
         devices = self.list_devices()
         active_count = sum(1 for d in devices if d["status"] == "active")
@@ -325,6 +341,7 @@ class MtlsManager:
         password: str,
         validity_days: int | None = None,
         backend: str = "local",
+        legacy_p12: bool = False,
     ) -> tuple[dict[str, Any], bytes, str]:
         device_name = name.strip()
         if not device_name:
@@ -361,6 +378,7 @@ class MtlsManager:
                         leaf_cert=leaf_cert,
                         ca_certs=[ca_cert],
                         password=password,
+                        legacy_encryption=legacy_p12,
                     )
                     return cert_to_metadata(leaf_cert), p12
 
@@ -395,6 +413,7 @@ class MtlsManager:
                     leaf_cert=leaf_cert,
                     ca_certs=chain_certs,
                     password=password,
+                    legacy_encryption=legacy_p12,
                 )
             )
             meta = cert_to_metadata(leaf_cert)
