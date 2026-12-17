@@ -91,7 +91,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         sidebar_icon=PANEL_ICON,
         module_url=f"{PANEL_STATIC_URL}/mtls-manager-panel.js?v={VERSION}",
         require_admin=True,
-        update=True,
     )
 
     # Schedule daily CRL auto-refresh
