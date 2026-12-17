@@ -339,6 +339,24 @@ class MtlsPinnedFingerprintsView(HomeAssistantView):
         )
 
 
+class MtlsCloudflareSyncView(HomeAssistantView):
+    url = "/api/mtls_manager/cloudflare/sync"
+    name = "api:mtls_manager:cloudflare_sync"
+    requires_auth = True
+
+    async def post(self, request: web.Request) -> web.Response:
+        if denied := _require_admin(request):
+            return denied
+        mgr = _get_manager(request.app["hass"])
+        if mgr is None:
+            return web.json_response({"error": "Integration not loaded"}, status=503)
+        try:
+            summary = await mgr.async_sync_cloudflare_devices()
+        except (ValueError, CloudflareError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response(summary)
+
+
 ALL_VIEWS: list[type[HomeAssistantView]] = [
     MtlsStatusView,
     MtlsCaInitView,
@@ -350,4 +368,5 @@ ALL_VIEWS: list[type[HomeAssistantView]] = [
     MtlsDevicePemView,
     MtlsPinnedPemsView,
     MtlsPinnedFingerprintsView,
+    MtlsCloudflareSyncView,
 ]

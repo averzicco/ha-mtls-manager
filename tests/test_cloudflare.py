@@ -121,3 +121,71 @@ async def test_cloudflare_error_propagates(tmp_path: Path) -> None:
                 validity_days=365,
                 backend="cloudflare",
             )
+
+
+async def test_cloudflare_sync_imports_existing_and_updates_revocations(tmp_path: Path) -> None:
+    cf_ca_key, cf_ca_cert = create_ca("Mock Cloudflare Managed CA")
+    _, cert_active = sign_client_public_key_pair(cf_ca_key, cf_ca_cert, "Dashboard Phone")
+    _, cert_revoked = sign_client_public_key_pair(cf_ca_key, cf_ca_cert, "Old Tablet")
+
+    remote_state = [
+        {
+            "id": "cf-existing-1",
+            "status": "active",
+            "common_name": "Dashboard Phone",
+            "certificate": cert_active.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        },
+        {
+            "id": "cf-existing-2",
+            "status": "revoked",
+            "common_name": "Old Tablet",
+            "certificate": cert_revoked.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        },
+    ]
+
+    async def handle_list(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "success": True,
+                "result": remote_state,
+                "result_info": {"page": 1, "total_pages": 1},
+            }
+        )
+
+    mock_cf = web.Application()
+    mock_cf.router.add_get("/zones/zone-123/client_certificates", handle_list)
+
+    async with TestServer(mock_cf) as server, ClientSession() as session:
+        cf_client = CloudflareClient(session, "zone-123", "secret-token")
+        cf_client.BASE_URL = str(server.make_url("")).rstrip("/")
+
+        manager = MtlsManager(
+            store=InMemoryStore(),
+            config={
+                CONF_SSL_DIR: str(tmp_path / "ssl"),
+                CONF_CF_ZONE_ID: "zone-123",
+                CONF_CF_API_TOKEN: "secret-token",
+            },
+            cloudflare_client=cf_client,
+        )
+        # Initial load auto-syncs existing Cloudflare certs
+        await manager.async_load()
+        devices = manager.list_devices()
+        assert len(devices) == 2
+        by_cf_id = {d["cf_cert_id"]: d for d in devices}
+        assert by_cf_id["cf-existing-1"]["name"] == "Dashboard Phone"
+        assert by_cf_id["cf-existing-1"]["status"] == "active"
+        assert by_cf_id["cf-existing-2"]["status"] == "revoked"
+
+        # Simulate revocation in Cloudflare Dashboard, then re-sync
+        remote_state[0]["status"] = "revoked"
+        summary = await manager.async_sync_cloudflare_devices()
+        assert summary == {"added": 0, "updated": 1, "total_remote": 2}
+        by_cf_id_after = {d["cf_cert_id"]: d for d in manager.list_devices()}
+        assert by_cf_id_after["cf-existing-1"]["status"] == "revoked"
+
+
+def sign_client_public_key_pair(ca_key, ca_cert, cn: str):
+    from custom_components.mtls_manager.crypto import issue_local_client_cert
+
+    return issue_local_client_cert(ca_key=ca_key, ca_cert=ca_cert, device_name=cn)
