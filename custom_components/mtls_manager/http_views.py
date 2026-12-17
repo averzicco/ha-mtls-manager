@@ -86,6 +86,16 @@ class MtlsCaInitView(HomeAssistantView):
             ca = await mgr.async_init_ca(cn, rotate=False)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"Cannot write SSL files to {mgr.ssl_dir}: {exc.strerror or exc}. "
+                        "Update SSL output directory to /config/ssl in integration options."
+                    )
+                },
+                status=400,
+            )
         return web.json_response({"ca": ca})
 
 
@@ -113,6 +123,16 @@ class MtlsCaRotateView(HomeAssistantView):
             ca = await mgr.async_init_ca(cn, rotate=True)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"Cannot write SSL files to {mgr.ssl_dir}: {exc.strerror or exc}. "
+                        "Update SSL output directory to /config/ssl in integration options."
+                    )
+                },
+                status=400,
+            )
         return web.json_response({"ca": ca})
 
 
@@ -127,7 +147,18 @@ class MtlsCaRefreshCrlView(HomeAssistantView):
         mgr = _get_manager(request.app["hass"])
         if mgr is None:
             return web.json_response({"error": "Integration not loaded"}, status=503)
-        next_update = await mgr.async_refresh_crl()
+        try:
+            next_update = await mgr.async_refresh_crl()
+        except OSError as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"Cannot write CRL to {mgr.ssl_dir}: {exc.strerror or exc}. "
+                        "Update SSL output directory to /config/ssl in integration options."
+                    )
+                },
+                status=400,
+            )
         if next_update is None:
             return web.json_response({"error": "Client CA is not initialized"}, status=400)
         return web.json_response({"crl_next_update": next_update.isoformat()})
@@ -223,6 +254,16 @@ class MtlsDeviceRevokeView(HomeAssistantView):
             return web.json_response({"error": str(exc)}, status=404)
         except (ValueError, CloudflareError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return web.json_response(
+                {
+                    "error": (
+                        f"Cannot write CRL to {mgr.ssl_dir}: {exc.strerror or exc}. "
+                        "Update SSL output directory to /config/ssl in integration options."
+                    )
+                },
+                status=400,
+            )
         return web.json_response({"device": dev})
 
 

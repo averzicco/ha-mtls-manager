@@ -169,3 +169,23 @@ async def test_non_admin_is_rejected_and_all_views_require_auth(tmp_path: Path) 
         assert resp.status == 403
         resp2 = await client.post("/api/mtls_manager/ca/init", json={})
         assert resp2.status == 403
+
+
+async def test_readonly_ssl_dir_returns_clear_400(tmp_path: Path) -> None:
+    ro_dir = tmp_path / "ro_ssl"
+    ro_dir.mkdir()
+    ro_dir.chmod(0o555)
+    try:
+        manager = MtlsManager(
+            store=InMemoryStore(),
+            config={CONF_SSL_DIR: str(ro_dir)},
+        )
+        await manager.async_load()
+        app = _build_aiohttp_app(manager, is_admin=True)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/mtls_manager/ca/init", json={"common_name": "Test CA"})
+            assert resp.status == 400
+            body = await resp.json()
+            assert "/config/ssl" in body["error"]
+    finally:
+        ro_dir.chmod(0o755)

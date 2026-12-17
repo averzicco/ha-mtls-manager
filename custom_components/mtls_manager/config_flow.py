@@ -27,18 +27,24 @@ from .const import (
 
 
 def _default_ssl_dir(hass: HomeAssistant) -> str:
-    if Path("/ssl").is_dir():
-        return "/ssl"
+    """Default to <config>/ssl, which is writable on HA OS, Container, and Core."""
     return str(Path(hass.config.config_dir) / "ssl")
 
 
-def _validate_ssl_dir(raw_path: str) -> str | None:
+def _check_ssl_dir_writable(raw_path: str) -> str | None:
     stripped = raw_path.strip()
     if not stripped:
         return "invalid_ssl_dir"
     p = Path(stripped)
     if not p.is_absolute() or ".." in p.parts:
         return "invalid_ssl_dir"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".mtls_manager_write_test"
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+    except OSError:
+        return "ssl_dir_not_writable"
     return None
 
 
@@ -80,7 +86,10 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         errors: dict[str, str] = {}
         if user_input is not None:
-            if err := _validate_ssl_dir(str(user_input.get(CONF_SSL_DIR, ""))):
+            err = await self.hass.async_add_executor_job(
+                _check_ssl_dir_writable, str(user_input.get(CONF_SSL_DIR, ""))
+            )
+            if err:
                 errors[CONF_SSL_DIR] = err
             else:
                 return self.async_create_entry(
@@ -119,7 +128,10 @@ class MtlsManagerOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            if err := _validate_ssl_dir(str(user_input.get(CONF_SSL_DIR, ""))):
+            err = await self.hass.async_add_executor_job(
+                _check_ssl_dir_writable, str(user_input.get(CONF_SSL_DIR, ""))
+            )
+            if err:
                 errors[CONF_SSL_DIR] = err
             else:
                 updated = dict(user_input)
