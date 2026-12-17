@@ -29,7 +29,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     manager: MtlsManager = entry.runtime_data
-    entities: list[SensorEntity] = [MtlsActiveDevicesSensor(manager, entry.entry_id)]
+    entities: list[SensorEntity] = [
+        MtlsActiveDevicesSensor(manager, entry.entry_id),
+        MtlsNextDeviceExpirySensor(manager, entry.entry_id),
+    ]
     if manager.local_ca_enabled:
         entities.extend(
             [
@@ -128,6 +131,37 @@ class MtlsActiveDevicesSensor(_BaseMtlsSensor):
                 1 for d in devices if d["status"] == "active" and d["backend"] == "cloudflare"
             ),
             "revoked_count": sum(1 for d in devices if d["status"] == "revoked"),
+        }
+
+
+class MtlsNextDeviceExpirySensor(_BaseMtlsSensor):
+    _attr_translation_key = "next_device_expiry"
+    _attr_icon = "mdi:certificate-outline"
+    _attr_native_unit_of_measurement = UnitOfTime.DAYS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, manager: MtlsManager, entry_id: str) -> None:
+        super().__init__(manager, entry_id)
+        self._attr_unique_id = f"{entry_id}_next_device_expiry_days"
+
+    @property
+    def native_value(self) -> int | None:
+        nxt = self._manager.get_next_expiring_device()
+        return nxt[1] if nxt is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        nxt = self._manager.get_next_expiring_device()
+        if nxt is None:
+            return {"has_active_devices": False}
+        dev, days = nxt
+        return {
+            "has_active_devices": True,
+            "device_id": dev["id"],
+            "device_name": dev["name"],
+            "backend": dev["backend"],
+            "expires_at": dev["expires_at"],
+            "expiring_within_30_days": days <= 30,
         }
 
 

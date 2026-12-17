@@ -158,6 +158,19 @@ def test_p12_roundtrip_and_non_empty_password() -> None:
     assert loaded_cert == dev_cert
     assert loaded_cas == [ca_cert]
 
+    legacy_p12 = build_p12(
+        friendly_name="Old Android",
+        private_key=dev_key,
+        leaf_cert=dev_cert,
+        ca_certs=[ca_cert],
+        password="legacy-password",
+        legacy_encryption=True,
+    )
+    l_key, l_cert, l_cas = pkcs12.load_key_and_certificates(legacy_p12, b"legacy-password")
+    assert isinstance(l_key, ec.EllipticCurvePrivateKey)
+    assert l_cert == dev_cert
+    assert l_cas == [ca_cert]
+
 
 def test_strict_python_tls_handshake_and_crl_revocation(tmp_path: Path) -> None:
     ca_key, ca_cert = create_ca("Strict TLS CA")

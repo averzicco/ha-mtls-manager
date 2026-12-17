@@ -704,10 +704,14 @@ class MtlsManagerPanel extends HTMLElement {
                     <button type="button" id="btn-gen-pw" class="btn btn-secondary">Generate</button>
                   </div>
                 </label>
-                <div class="span-full">
+                <div class="span-full" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
                   <button type="submit" id="btn-submit-device" class="btn btn-primary">
                     ${activeBackend === "cloudflare" ? "Issue Cloudflare Certificate (.p12)" : "Issue Local CA Certificate (.p12)"}
                   </button>
+                  <label class="checkbox" title="Use legacy 3DES/SHA-1 PKCS#12 encryption only if an older Android (< 12) device rejects modern PBKDF2 bundles.">
+                    <input type="checkbox" name="legacy_p12" />
+                    <span class="muted">Legacy .p12 encryption (older Android &lt; 12)</span>
+                  </label>
                 </div>
               </form>
             </div>
@@ -774,7 +778,7 @@ class MtlsManagerPanel extends HTMLElement {
             ${(() => {
               const guideTabs = [];
               if (localEnabled) {
-                guideTabs.push(["ha-link", "Home Assistant Link"], ["nginx", "Nginx / NPM"], ["caddy", "Caddy"]);
+                guideTabs.push(["ha-link", "Home Assistant Link"], ["nginx", "Nginx / NPM"], ["caddy", "Caddy"], ["traefik", "Traefik"], ["haproxy", "HAProxy"]);
               }
               if (s.cloudflare_enabled) {
                 guideTabs.push(["cloudflare", "Cloudflare WAF"]);
@@ -796,10 +800,19 @@ class MtlsManagerPanel extends HTMLElement {
                   </div>
                   <div class="tab-panel ${activeTab === "nginx" ? "active" : ""}" data-panel="nginx">
                     <div class="code-block"><pre><code>ssl_verify_client on;\nssl_client_certificate ${esc(caPath)};\nssl_crl ${esc(crlPath)};</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
-                    <p class="muted"><code>client-crl.pem</code> is automatically re-signed daily and immediately on device revocation.</p>
+                    <p class="muted"><code>client-crl.pem</code> is re-signed daily and on revocation. Run <code>nginx -s reload</code> after revoking/rotating (or trigger it via an HA automation on the <code>mtls_manager_updated</code> event). Ensure HA's <code>configuration.yaml</code> includes <code>trusted_proxies</code>.</p>
                   </div>
                   <div class="tab-panel ${activeTab === "caddy" ? "active" : ""}" data-panel="caddy">
-                    <div class="code-block"><pre><code>ha.example.com {\n    tls {\n        client_auth {\n            mode require_and_verify\n            trusted_ca_cert_file ${esc(caPath)}\n        }\n    }\n    reverse_proxy homeassistant:8123\n}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <div class="code-block"><pre><code>ha.example.com {\n    tls {\n        client_auth {\n            mode require_and_verify\n            trust_pool file ${esc(caPath)}\n        }\n    }\n    reverse_proxy homeassistant:8123\n}</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <p class="muted">Stock Caddy does not check <code>client-crl.pem</code> natively (revoke via <strong>Rotate Client CA</strong>, or build with <code>caddy-revocation-validator</code> for automatic reload-free CRL checks).</p>
+                  </div>
+                  <div class="tab-panel ${activeTab === "traefik" ? "active" : ""}" data-panel="traefik">
+                    <div class="code-block"><pre><code>tls:\n  options:\n    mtls:\n      clientAuth:\n        caFiles:\n          - ${esc(caPath)}\n        clientAuthType: RequireAndVerifyClientCert</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <p class="muted">Attach <code>tls.options: mtls@file</code> to your Home Assistant router.</p>
+                  </div>
+                  <div class="tab-panel ${activeTab === "haproxy" ? "active" : ""}" data-panel="haproxy">
+                    <div class="code-block"><pre><code>bind *:443 ssl crt /etc/ssl/server.pem ca-file ${esc(caPath)} crl-file ${esc(crlPath)} verify required</code></pre><button type="button" class="btn btn-sm btn-secondary copy-btn">Copy</button></div>
+                    <p class="muted">Reload HAProxy after revoking or rotating to pick up the updated CRL/CA.</p>
                   </div>
                 ` : ""}
                 ${s.cloudflare_enabled ? `
@@ -825,7 +838,7 @@ class MtlsManagerPanel extends HTMLElement {
             <p>Device <strong>#${this._pendingRevoke.id}</strong> (${esc(this._pendingRevoke.backend)}) will be permanently marked revoked.</p>
             ${this._pendingRevoke.backend === "local" ? `
               <div class="modal-note">
-                <strong>Note for Home Assistant Link 2026.12:</strong> Revoking updates <code>client-crl.pem</code> immediately for Nginx, Caddy, and HAProxy, but unmodified HA Link does not yet check CRLs. To immediately lock out a lost device on HA Link, use <strong>Rotate Client CA</strong> instead.
+                <strong>Note:</strong> Revoking updates <code>client-crl.pem</code> immediately. Nginx and HAProxy require a graceful reload to pick up the new CRL; stock Caddy (without <code>caddy-revocation-validator</code>) and unmodified HA Link 2026.12 require <strong>Rotate Client CA</strong> to immediately lock out a lost device.
               </div>
             ` : `
               <div class="modal-note">
@@ -995,6 +1008,7 @@ class MtlsManagerPanel extends HTMLElement {
           backend: fd.get("backend"),
           validity_days: Number(fd.get("validity_days")),
           password,
+          legacy_p12: fd.get("legacy_p12") === "on",
         });
         this._lastIssued = { name, filename, password };
         this._deviceFilter = "active";

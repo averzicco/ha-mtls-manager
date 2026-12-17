@@ -79,6 +79,9 @@
       "active_devices": {
         "name": "Active Devices"
       },
+      "next_device_expiry": {
+        "name": "Next Device Expiry"
+      },
       "crl_next_update": {
         "name": "CRL Next Update"
       }
@@ -92,6 +95,10 @@
     "ca_expiring_soon": {
       "title": "mTLS Local Client CA expiring soon",
       "description": "Your Local Client CA (`{subject_cn}`) expires in {days_remaining} day(s). Rotate the Client CA in the **mTLS CA** panel and re-issue device `.p12` certificates before it expires."
+    },
+    "device_expiring_soon": {
+      "title": "mTLS device certificate expiring soon",
+      "description": "Active device certificate `{device_name}` expires in {days_remaining} day(s). Issue a replacement `.p12` in the **mTLS CA** panel before it expires."
     }
   }
 }

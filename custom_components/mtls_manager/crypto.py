@@ -271,20 +271,30 @@ def build_p12(
     leaf_cert: x509.Certificate,
     ca_certs: list[x509.Certificate] | None,
     password: str,
+    legacy_encryption: bool = False,
 ) -> bytes:
     """Build a password-protected PKCS#12 (.p12) bundle including leaf + CA chain."""
     if not password or not password.strip():
         raise ValueError(
             "A non-empty PKCS#12 password is required for iOS/macOS/Android compatibility"
         )
+    password_bytes = password.encode("utf-8")
+    if legacy_encryption:
+        encryption: serialization.KeySerializationEncryption = (
+            serialization.PrivateFormat.PKCS12.encryption_builder()
+            .kdf_rounds(50000)
+            .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+            .hmac_hash(hashes.SHA1())
+            .build(password_bytes)
+        )
+    else:
+        encryption = serialization.BestAvailableEncryption(password_bytes)
     return pkcs12.serialize_key_and_certificates(
         name=friendly_name.strip().encode("utf-8"),
         key=private_key,
         cert=leaf_cert,
         cas=ca_certs or None,
-        encryption_algorithm=serialization.BestAvailableEncryption(
-            password.encode("utf-8")
-        ),
+        encryption_algorithm=encryption,
     )
 
 
