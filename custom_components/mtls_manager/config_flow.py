@@ -21,14 +21,19 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .cloudflare import CloudflareAuthError, CloudflareClient, CloudflareError
 from .const import (
+    CA_MODE_BOTH,
+    CA_MODE_CLOUDFLARE,
+    CA_MODE_LOCAL,
     CF_API_TOKEN_TEMPLATE_URL,
     CONF_CA_COMMON_NAME,
+    CONF_CA_MODE,
     CONF_CF_API_TOKEN,
     CONF_CF_ZONE_ID,
     CONF_CRL_VALIDITY_DAYS,
     CONF_DEFAULT_VALIDITY_DAYS,
     CONF_SSL_DIR,
     DEFAULT_CA_COMMON_NAME,
+    DEFAULT_CA_MODE,
     DEFAULT_CRL_VALIDITY_DAYS,
     DEFAULT_VALIDITY_DAYS,
     DOMAIN,
@@ -38,6 +43,17 @@ from .const import (
 def _default_ssl_dir(hass: HomeAssistant) -> str:
     """Default to <config>/ssl, which is writable on HA OS, Container, and Core."""
     return str(Path(hass.config.config_dir) / "ssl")
+
+
+def _infer_ca_mode(config: Mapping[str, Any]) -> str:
+    if raw := config.get(CONF_CA_MODE):
+        if raw in (CA_MODE_LOCAL, CA_MODE_CLOUDFLARE, CA_MODE_BOTH):
+            return str(raw)
+    if str(config.get(CONF_CF_ZONE_ID, "")).strip() and str(
+        config.get(CONF_CF_API_TOKEN, "")
+    ).strip():
+        return CA_MODE_BOTH
+    return DEFAULT_CA_MODE
 
 
 def _check_ssl_dir_writable(raw_path: str) -> str | None:
@@ -67,12 +83,21 @@ def _validate_cf_zone_id(raw_zone_id: str) -> str | None:
 
 
 async def _validate_cloudflare_credentials(
-    hass: HomeAssistant, zone_id: str, api_token: str
+    hass: HomeAssistant,
+    zone_id: str,
+    api_token: str,
+    *,
+    required: bool = False,
 ) -> dict[str, str]:
     """Validate Cloudflare Zone ID & API Token pair and test against Cloudflare API."""
     z = zone_id.strip()
     t = api_token.strip()
     if not z and not t:
+        if required:
+            return {
+                CONF_CF_ZONE_ID: "cf_zone_required",
+                CONF_CF_API_TOKEN: "cf_token_required",
+            }
         return {}
     if z and not t:
         return {CONF_CF_API_TOKEN: "cf_token_required"}
@@ -92,6 +117,13 @@ async def _validate_cloudflare_credentials(
 
 
 def _build_schema(defaults: dict[str, Any], *, include_token_default: bool) -> vol.Schema:
+    mode_selector = selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=[CA_MODE_LOCAL, CA_MODE_CLOUDFLARE, CA_MODE_BOTH],
+            mode=selector.SelectSelectorMode.DROPDOWN,
+            translation_key="ca_mode",
+        )
+    )
     password_selector = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
     )
@@ -102,6 +134,7 @@ def _build_schema(defaults: dict[str, Any], *, include_token_default: bool) -> v
     )
     return vol.Schema(
         {
+            vol.Required(CONF_CA_MODE, default=defaults[CONF_CA_MODE]): mode_selector,
             vol.Required(CONF_SSL_DIR, default=defaults[CONF_SSL_DIR]): str,
             vol.Required(CONF_CA_COMMON_NAME, default=defaults[CONF_CA_COMMON_NAME]): str,
             vol.Required(
@@ -131,18 +164,31 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         errors: dict[str, str] = {}
         if user_input is not None:
-            err = await self.hass.async_add_executor_job(
-                _check_ssl_dir_writable, str(user_input.get(CONF_SSL_DIR, ""))
-            )
-            if err:
-                errors[CONF_SSL_DIR] = err
+            mode = str(user_input.get(CONF_CA_MODE, DEFAULT_CA_MODE))
+            if mode in (CA_MODE_LOCAL, CA_MODE_BOTH):
+                err = await self.hass.async_add_executor_job(
+                    _check_ssl_dir_writable, str(user_input.get(CONF_SSL_DIR, ""))
+                )
+                if err:
+                    errors[CONF_SSL_DIR] = err
 
-            cf_errors = await _validate_cloudflare_credentials(
-                self.hass,
-                str(user_input.get(CONF_CF_ZONE_ID, "")),
-                str(user_input.get(CONF_CF_API_TOKEN, "")),
-            )
-            errors.update(cf_errors)
+            if mode in (CA_MODE_CLOUDFLARE, CA_MODE_BOTH):
+                cf_errors = await _validate_cloudflare_credentials(
+                    self.hass,
+                    str(user_input.get(CONF_CF_ZONE_ID, "")),
+                    str(user_input.get(CONF_CF_API_TOKEN, "")),
+                    required=True,
+                )
+                errors.update(cf_errors)
+            else:
+                # Local-only mode: still validate if user supplied CF credentials
+                cf_errors = await _validate_cloudflare_credentials(
+                    self.hass,
+                    str(user_input.get(CONF_CF_ZONE_ID, "")),
+                    str(user_input.get(CONF_CF_API_TOKEN, "")),
+                    required=False,
+                )
+                errors.update(cf_errors)
 
             if not errors:
                 return self.async_create_entry(
@@ -151,6 +197,7 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
         defaults = {
+            CONF_CA_MODE: DEFAULT_CA_MODE,
             CONF_SSL_DIR: _default_ssl_dir(self.hass),
             CONF_CA_COMMON_NAME: DEFAULT_CA_COMMON_NAME,
             CONF_DEFAULT_VALIDITY_DAYS: DEFAULT_VALIDITY_DAYS,
@@ -181,7 +228,11 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             new_token = str(user_input.get(CONF_CF_API_TOKEN, "")).strip()
-            errors.update(await _validate_cloudflare_credentials(self.hass, zone_id, new_token))
+            errors.update(
+                await _validate_cloudflare_credentials(
+                    self.hass, zone_id, new_token, required=True
+                )
+            )
             if not errors:
                 return self.async_update_reload_and_abort(
                     reauth_entry,
@@ -206,7 +257,7 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class MtlsManagerOptionsFlow(OptionsFlow):
-    """Allow updating SSL path, defaults, and Cloudflare credentials."""
+    """Allow updating CA mode, SSL path, defaults, and Cloudflare credentials."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
@@ -218,13 +269,16 @@ class MtlsManagerOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            err = await self.hass.async_add_executor_job(
-                _check_ssl_dir_writable, str(user_input.get(CONF_SSL_DIR, ""))
-            )
-            if err:
-                errors[CONF_SSL_DIR] = err
-
             updated = dict(user_input)
+            mode = str(updated.get(CONF_CA_MODE, _infer_ca_mode(current)))
+
+            if mode in (CA_MODE_LOCAL, CA_MODE_BOTH):
+                err = await self.hass.async_add_executor_job(
+                    _check_ssl_dir_writable, str(updated.get(CONF_SSL_DIR, ""))
+                )
+                if err:
+                    errors[CONF_SSL_DIR] = err
+
             zone_id = str(updated.get(CONF_CF_ZONE_ID, "")).strip()
             api_token = str(updated.get(CONF_CF_API_TOKEN, "")).strip()
             # Preserve existing Cloudflare API token if left blank while Zone ID is set
@@ -235,13 +289,17 @@ class MtlsManagerOptionsFlow(OptionsFlow):
                 updated[CONF_CF_API_TOKEN] = ""
                 api_token = ""
 
-            cf_errors = await _validate_cloudflare_credentials(self.hass, zone_id, api_token)
-            errors.update(cf_errors)
+            if mode in (CA_MODE_CLOUDFLARE, CA_MODE_BOTH):
+                cf_errors = await _validate_cloudflare_credentials(
+                    self.hass, zone_id, api_token, required=True
+                )
+                errors.update(cf_errors)
 
             if not errors:
                 return self.async_create_entry(title="", data=updated)
 
         defaults = {
+            CONF_CA_MODE: _infer_ca_mode(current),
             CONF_SSL_DIR: current.get(CONF_SSL_DIR, _default_ssl_dir(self.hass)),
             CONF_CA_COMMON_NAME: current.get(CONF_CA_COMMON_NAME, DEFAULT_CA_COMMON_NAME),
             CONF_DEFAULT_VALIDITY_DAYS: current.get(

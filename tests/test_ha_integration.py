@@ -22,7 +22,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mtls_manager.cloudflare import CloudflareAuthError
 from custom_components.mtls_manager.const import (
+    CA_MODE_BOTH,
+    CA_MODE_CLOUDFLARE,
     CONF_CA_COMMON_NAME,
+    CONF_CA_MODE,
     CONF_CF_API_TOKEN,
     CONF_CF_ZONE_ID,
     CONF_CRL_VALIDITY_DAYS,
@@ -103,6 +106,7 @@ async def test_config_flow_validates_ssl_dir_and_cloudflare(
     res_bad_zone = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {
+            CONF_CA_MODE: CA_MODE_BOTH,
             CONF_SSL_DIR: str(tmp_path / "ssl"),
             CONF_CA_COMMON_NAME: "Home CA",
             CONF_DEFAULT_VALIDITY_DAYS: 3650,
@@ -124,7 +128,8 @@ async def test_config_flow_validates_ssl_dir_and_cloudflare(
         res_bad_auth = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                CONF_SSL_DIR: str(tmp_path / "ssl"),
+                CONF_CA_MODE: CA_MODE_CLOUDFLARE,
+                CONF_SSL_DIR: "/nonexistent-readonly-ignored-in-cf-mode",
                 CONF_CA_COMMON_NAME: "Home CA",
                 CONF_DEFAULT_VALIDITY_DAYS: 3650,
                 CONF_CRL_VALIDITY_DAYS: 30,
@@ -134,8 +139,9 @@ async def test_config_flow_validates_ssl_dir_and_cloudflare(
         )
     assert res_bad_auth["type"] is FlowResultType.FORM
     assert res_bad_auth["errors"][CONF_CF_API_TOKEN] == "cf_invalid_auth"
+    assert CONF_SSL_DIR not in res_bad_auth["errors"]
 
-    # 3. Valid setup creates entry
+    # 3. Valid Cloudflare-only setup creates entry without touching ssl_dir
     with (
         patch(
             "custom_components.mtls_manager.config_flow.CloudflareClient.verify_credentials",
@@ -149,7 +155,8 @@ async def test_config_flow_validates_ssl_dir_and_cloudflare(
         res_ok = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
-                CONF_SSL_DIR: str(tmp_path / "ssl"),
+                CONF_CA_MODE: CA_MODE_CLOUDFLARE,
+                CONF_SSL_DIR: "/nonexistent-readonly-ignored-in-cf-mode",
                 CONF_CA_COMMON_NAME: "Home CA",
                 CONF_DEFAULT_VALIDITY_DAYS: 3650,
                 CONF_CRL_VALIDITY_DAYS: 30,
@@ -191,6 +198,7 @@ async def test_options_flow_preserves_cf_token_and_updates_ssl_dir(
         updated = await hass.config_entries.options.async_configure(
             result["flow_id"],
             {
+                CONF_CA_MODE: CA_MODE_BOTH,
                 CONF_SSL_DIR: str(ssl_dir_2),
                 CONF_CA_COMMON_NAME: "Home CA",
                 CONF_DEFAULT_VALIDITY_DAYS: 3650,

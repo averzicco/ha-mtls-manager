@@ -10,13 +10,18 @@ from typing import Any, Callable
 
 from .cloudflare import CloudflareClient, CloudflareError
 from .const import (
+    CA_MODE_BOTH,
+    CA_MODE_CLOUDFLARE,
+    CA_MODE_LOCAL,
     CONF_CA_COMMON_NAME,
+    CONF_CA_MODE,
     CONF_CF_API_TOKEN,
     CONF_CF_ZONE_ID,
     CONF_CRL_VALIDITY_DAYS,
     CONF_DEFAULT_VALIDITY_DAYS,
     CONF_SSL_DIR,
     DEFAULT_CA_COMMON_NAME,
+    DEFAULT_CA_MODE,
     DEFAULT_CRL_VALIDITY_DAYS,
     DEFAULT_VALIDITY_DAYS,
 )
@@ -100,10 +105,31 @@ class MtlsManager:
         )
 
     @property
-    def cloudflare_enabled(self) -> bool:
-        return self._cloudflare is not None and bool(
-            str(self._config.get(CONF_CF_ZONE_ID, "")).strip()
+    def ca_mode(self) -> str:
+        raw = self._config.get(CONF_CA_MODE)
+        if raw in (CA_MODE_LOCAL, CA_MODE_CLOUDFLARE, CA_MODE_BOTH):
+            return str(raw)
+        if (
+            self._cloudflare is not None
+            and str(self._config.get(CONF_CF_ZONE_ID, "")).strip()
             and str(self._config.get(CONF_CF_API_TOKEN, "")).strip()
+        ):
+            return CA_MODE_BOTH
+        return DEFAULT_CA_MODE
+
+    @property
+    def local_ca_enabled(self) -> bool:
+        return self.ca_mode in (CA_MODE_LOCAL, CA_MODE_BOTH)
+
+    @property
+    def cloudflare_enabled(self) -> bool:
+        return (
+            self.ca_mode in (CA_MODE_CLOUDFLARE, CA_MODE_BOTH)
+            and self._cloudflare is not None
+            and bool(
+                str(self._config.get(CONF_CF_ZONE_ID, "")).strip()
+                and str(self._config.get(CONF_CF_API_TOKEN, "")).strip()
+            )
         )
 
     # --- Lifecycle & Persistence ---
@@ -123,7 +149,8 @@ class MtlsManager:
             }
         else:
             self._state = _empty_state()
-        await self.async_sync_ssl_files()
+        if self.local_ca_enabled:
+            await self.async_sync_ssl_files()
         if self.cloudflare_enabled:
             try:
                 await self.async_sync_cloudflare_devices()
@@ -168,14 +195,16 @@ class MtlsManager:
         devices = self.list_devices()
         active_count = sum(1 for d in devices if d["status"] == "active")
         return {
-            "ca": self.get_public_ca(),
+            "ca_mode": self.ca_mode,
+            "local_ca_enabled": self.local_ca_enabled,
+            "ca": self.get_public_ca() if self.local_ca_enabled else None,
             "devices": devices,
             "active_count": active_count,
             "ssl_dir": str(self.ssl_dir),
             "ssl_ca_path": str(self.ssl_ca_path),
             "ssl_crl_path": str(self.ssl_crl_path),
-            "ssl_ca_exists": self.ssl_ca_path.is_file(),
-            "ssl_crl_exists": self.ssl_crl_path.is_file(),
+            "ssl_ca_exists": self.ssl_ca_path.is_file() if self.local_ca_enabled else False,
+            "ssl_crl_exists": self.ssl_crl_path.is_file() if self.local_ca_enabled else False,
             "ca_common_name": self.ca_common_name,
             "default_validity_days": self.default_validity_days,
             "crl_validity_days": self.crl_validity_days,
@@ -187,6 +216,8 @@ class MtlsManager:
     async def async_init_ca(
         self, common_name: str | None = None, *, rotate: bool = False
     ) -> dict[str, Any]:
+        if not self.local_ca_enabled:
+            raise ValueError("Local Client CA is disabled in integration options")
         async with self._lock:
             if self._state.get("ca") and not rotate:
                 raise ValueError("Client CA is already initialized. Use Rotate CA to replace it.")
@@ -307,6 +338,8 @@ class MtlsManager:
             raise ValueError("Validity must be between 1 and 3650 days")
 
         if backend == "local":
+            if not self.local_ca_enabled:
+                raise ValueError("Local Client CA is disabled in integration options")
             async with self._lock:
                 ca = self._state.get("ca")
                 if not ca or not ca.get("key_pem"):

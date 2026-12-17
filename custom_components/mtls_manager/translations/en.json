@@ -5,7 +5,8 @@
         "title": "mTLS Client CA Manager",
         "description": "Configure where public Local CA files (`client-ca.pem` & `client-crl.pem`) are written, and optionally connect Cloudflare Managed Client Certificates.\n\nNeed a Cloudflare token? [Create Cloudflare API Token (pre-filled with Zone → SSL and Certificates → Edit)]({cf_token_url})",
         "data": {
-          "ssl_dir": "SSL output directory (default /config/ssl)",
+          "ca_mode": "Certificate Authority mode",
+          "ssl_dir": "SSL output directory (Local CA only, default /config/ssl)",
           "ca_common_name": "Client CA Common Name (CN)",
           "default_cert_validity_days": "Default device cert validity (days)",
           "crl_validity_days": "CRL validity window (days)",
@@ -41,7 +42,8 @@
         "title": "mTLS Client CA Manager Options",
         "description": "Leave Cloudflare API Token blank to keep your existing token (clear Zone ID to disable Cloudflare mode).\n\n[Create Cloudflare API Token (pre-filled with Zone → SSL and Certificates → Edit)]({cf_token_url})",
         "data": {
-          "ssl_dir": "SSL output directory",
+          "ca_mode": "Certificate Authority mode",
+          "ssl_dir": "SSL output directory (Local CA only)",
           "ca_common_name": "Client CA Common Name (CN)",
           "default_cert_validity_days": "Default device cert validity (days)",
           "crl_validity_days": "CRL validity window (days)",
@@ -58,6 +60,15 @@
       "cf_token_required": "Enter your Cloudflare API Token when providing a Cloudflare Zone ID.",
       "cf_invalid_auth": "Cloudflare rejected the API Token (ensure it has Zone → SSL and Certificates → Edit for this zone).",
       "cf_cannot_connect": "Could not connect to Cloudflare API. Check network connectivity and Zone ID."
+    }
+  },
+  "selector": {
+    "ca_mode": {
+      "options": {
+        "local": "Local Client CA only (HA Link / Nginx / Caddy)",
+        "cloudflare": "Cloudflare Managed CA only (Cloudflare mTLS + WAF)",
+        "both": "Both Local CA & Cloudflare Managed CA"
+      }
     }
   },
   "entity": {
