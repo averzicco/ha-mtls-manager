@@ -1,0 +1,27 @@
+refresh_crl:
+  name: Refresh CRL
+  description: Immediately re-sign client-crl.pem with the current revoked device list.
+
+revoke_device:
+  name: Revoke device certificate
+  description: Revoke an issued device certificate (updates CRL or revokes via Cloudflare API).
+  fields:
+    device_id:
+      name: Device ID
+      description: Numeric ID of the device certificate to revoke.
+      required: true
+      selector:
+        number:
+          min: 1
+          mode: box
+
+rotate_ca:
+  name: Rotate Client CA (Revoke All Devices)
+  description: Generate a brand-new ECDSA P-256 Client CA, replace client-ca.pem, and mark all Local CA devices revoked.
+  fields:
+    common_name:
+      name: Common Name
+      description: Optional new Common Name (CN) for the rotated Client CA.
+      required: false
+      selector:
+        text:
