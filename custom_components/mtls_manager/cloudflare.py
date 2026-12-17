@@ -107,7 +107,7 @@ class CloudflareClient:
         while page <= max_pages:
             url = (
                 f"{self.BASE_URL}/zones/{quote(self.zone_id, safe='')}"
-                f"/client_certificates?status=all&per_page=50&page={page}"
+                f"/client_certificates?per_page=50&page={page}"
             )
             async with self._session.get(
                 url, headers=self._headers(), timeout=aiohttp.ClientTimeout(total=30)

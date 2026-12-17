@@ -163,6 +163,34 @@ const STYLES = `
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
     gap: 14px;
+    align-items: end;
+  }
+  .ca-switcher {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .ca-choice {
+    flex: 1;
+    min-width: 220px;
+    text-align: left;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 2px solid var(--divider-color, rgba(127,127,127,0.35));
+    background: var(--secondary-background-color, rgba(127,127,127,0.08));
+    color: var(--primary-text-color, #e6edf3);
+    cursor: pointer;
+  }
+  .ca-choice strong { display: block; font-size: 14px; margin-bottom: 2px; }
+  .ca-choice span { font-size: 12px; color: var(--secondary-text-color, #9aa7b8); }
+  .ca-choice.active-local {
+    border-color: #3fb950;
+    background: rgba(46, 160, 67, 0.14);
+  }
+  .ca-choice.active-cf {
+    border-color: #f38020;
+    background: rgba(243, 128, 32, 0.14);
   }
   .form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
   label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
@@ -347,6 +375,7 @@ class MtlsManagerPanel extends HTMLElement {
     this._error = null;
     this._activeTab = "ha-link";
     this._tabChosen = false;
+    this._selectedBackend = null;
     this._deviceFilter = "active";
     this._lastIssued = null; // { name, filename, password } kept in memory until dismissed
     this._pendingRevoke = null; // { id, name, backend }
@@ -452,7 +481,15 @@ class MtlsManagerPanel extends HTMLElement {
     const localActiveCount = activeDevices.filter((d) => d.backend === "local").length;
     const cfActiveCount = activeDevices.filter((d) => d.backend === "cloudflare").length;
     const cfTotalCount = devices.filter((d) => d.backend === "cloudflare").length;
-    const defaultBackend = ca ? "local" : "cloudflare";
+    const activeBackend =
+      this._selectedBackend === "cloudflare" && s?.cloudflare_enabled
+        ? "cloudflare"
+        : this._selectedBackend === "local" && ca
+          ? "local"
+          : ca
+            ? "local"
+            : "cloudflare";
+    this._selectedBackend = activeBackend;
     const modeSummary =
       ca && s?.cloudflare_enabled
         ? "Both <strong>Local CA</strong> (HA Link / Nginx / Caddy) and <strong>Cloudflare Managed CA</strong> (Cloudflare WAF) are active — choose which CA signs each device below."
@@ -503,6 +540,7 @@ class MtlsManagerPanel extends HTMLElement {
               <div class="card-header">
                 <h2>Cloudflare Managed CA <span class="badge badge-cf">Edge Revocation</span></h2>
                 <div class="inline-actions">
+                  <button type="button" id="btn-issue-cf" class="btn btn-primary">Issue Cloudflare .p12</button>
                   <button type="button" id="btn-sync-cf" class="btn btn-secondary">Sync from Cloudflare</button>
                 </div>
               </div>
@@ -597,22 +635,30 @@ class MtlsManagerPanel extends HTMLElement {
 
           ${hasBackend ? `
             <!-- 2. Add Device -->
-            <div class="card">
+            <div class="card" id="card-add-device">
               <div class="card-header">
                 <h2>Add Device Certificate</h2>
                 <span class="muted">Private key is generated in memory and never stored</span>
               </div>
+              <div class="ca-switcher" role="radiogroup" aria-label="Choose Issuing CA">
+                ${ca ? `
+                  <button type="button" role="radio" aria-checked="${activeBackend === "local"}" class="ca-choice ${activeBackend === "local" ? "active-local" : ""}" data-backend="local">
+                    <strong>Local Client CA</strong>
+                    <span>Signs with <code>${esc(caPath)}</code> — for HA Link, Nginx, Caddy</span>
+                  </button>
+                ` : ""}
+                ${s.cloudflare_enabled ? `
+                  <button type="button" role="radio" aria-checked="${activeBackend === "cloudflare"}" class="ca-choice ${activeBackend === "cloudflare" ? "active-cf" : ""}" data-backend="cloudflare">
+                    <strong>Cloudflare Managed CA</strong>
+                    <span>Signs via Cloudflare API — for Cloudflare mTLS + WAF with instant edge revocation</span>
+                  </button>
+                ` : ""}
+              </div>
               <form id="form-add-device" class="form-grid">
+                <input type="hidden" id="input-backend" name="backend" value="${esc(activeBackend)}" />
                 <label>
                   <span>Device Name (CN)</span>
-                  <input type="text" name="name" placeholder="e.g. Alex iPhone 16" required maxlength="64" />
-                </label>
-                <label>
-                  <span>Issuing CA</span>
-                  <select id="select-backend" name="backend">
-                    ${ca ? '<option value="local">Local CA (HA Link / Nginx / Caddy)</option>' : ""}
-                    ${s.cloudflare_enabled ? '<option value="cloudflare">Cloudflare Managed CA (Cloudflare mTLS + WAF)</option>' : ""}
-                  </select>
+                  <input id="input-device-name" type="text" name="name" placeholder="e.g. Alex iPhone 16" required maxlength="64" />
                 </label>
                 <label>
                   <span>Validity (Days)</span>
@@ -626,14 +672,9 @@ class MtlsManagerPanel extends HTMLElement {
                   </div>
                 </label>
                 <div class="span-full">
-                  <div id="backend-hint" class="backend-hint ${defaultBackend === "cloudflare" ? "cf" : ""}">
-                    ${defaultBackend === "cloudflare"
-                      ? "<strong>Cloudflare Managed CA:</strong> Generates an ECDSA P-256 key &amp; CSR locally, signs it via Cloudflare's API, and supports instant edge revocation."
-                      : `<strong>Local CA:</strong> Signs with your local ECDSA P-256 CA (<code>${esc(caPath)}</code>) for Home Assistant Link, Nginx, or Caddy.`}
-                  </div>
-                </div>
-                <div class="span-full">
-                  <button type="submit" class="btn btn-primary">Generate &amp; Download .p12</button>
+                  <button type="submit" id="btn-submit-device" class="btn btn-primary">
+                    ${activeBackend === "cloudflare" ? "Issue Cloudflare Certificate (.p12)" : "Issue Local CA Certificate (.p12)"}
+                  </button>
                 </div>
               </form>
             </div>
@@ -864,18 +905,34 @@ class MtlsManagerPanel extends HTMLElement {
     };
     root.getElementById("btn-sync-cf")?.addEventListener("click", handleSyncCf);
 
-    const backendSelect = root.getElementById("select-backend");
-    const backendHint = root.getElementById("backend-hint");
-    if (backendSelect && backendHint) {
-      backendSelect.addEventListener("change", () => {
-        const isCf = backendSelect.value === "cloudflare";
-        backendHint.classList.toggle("cf", isCf);
-        const caPath = this._state?.ssl_ca_path || "/config/ssl/client-ca.pem";
-        backendHint.innerHTML = isCf
-          ? "<strong>Cloudflare Managed CA:</strong> Generates an ECDSA P-256 key &amp; CSR locally, signs it via Cloudflare's API, and supports instant edge revocation."
-          : `<strong>Local CA:</strong> Signs with your local ECDSA P-256 CA (<code>${esc(caPath)}</code>) for Home Assistant Link, Nginx, or Caddy.`;
+    const selectBackend = (backend) => {
+      this._selectedBackend = backend;
+      const hiddenInput = root.getElementById("input-backend");
+      if (hiddenInput) hiddenInput.value = backend;
+      root.querySelectorAll(".ca-choice").forEach((btn) => {
+        const isMatch = btn.dataset.backend === backend;
+        btn.classList.toggle("active-local", isMatch && backend === "local");
+        btn.classList.toggle("active-cf", isMatch && backend === "cloudflare");
+        btn.setAttribute("aria-checked", String(isMatch));
       });
-    }
+      const submitBtn = root.getElementById("btn-submit-device");
+      if (submitBtn) {
+        submitBtn.textContent =
+          backend === "cloudflare"
+            ? "Issue Cloudflare Certificate (.p12)"
+            : "Issue Local CA Certificate (.p12)";
+      }
+    };
+
+    root.querySelectorAll(".ca-choice").forEach((btn) => {
+      btn.addEventListener("click", () => selectBackend(btn.dataset.backend));
+    });
+
+    root.getElementById("btn-issue-cf")?.addEventListener("click", () => {
+      selectBackend("cloudflare");
+      root.getElementById("card-add-device")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      root.getElementById("input-device-name")?.focus();
+    });
 
     root.getElementById("btn-gen-pw")?.addEventListener("click", () => {
       const inp = root.getElementById("p12-pw");
