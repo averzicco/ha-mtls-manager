@@ -50,7 +50,7 @@ def _build_aiohttp_app(manager: MtlsManager, *, is_admin: bool = True) -> web.Ap
     return app
 
 
-async def test_manager_and_http_views_full_lifecycle(tmp_path: Path) -> None:
+async def test_manager_and_http_views_full_lifecycle(tmp_path: Path, socket_enabled) -> None:
     store = InMemoryStore()
     ssl_dir = tmp_path / "ssl"
     updates: list[int] = []
@@ -155,7 +155,9 @@ async def test_manager_and_http_views_full_lifecycle(tmp_path: Path) -> None:
         assert list(new_crl) == []
 
 
-async def test_non_admin_is_rejected_and_all_views_require_auth(tmp_path: Path) -> None:
+async def test_non_admin_is_rejected_and_all_views_require_auth(
+    tmp_path: Path, socket_enabled
+) -> None:
     assert all(view_cls.requires_auth is True for view_cls in ALL_VIEWS)
 
     manager = MtlsManager(
@@ -171,7 +173,7 @@ async def test_non_admin_is_rejected_and_all_views_require_auth(tmp_path: Path) 
         assert resp2.status == 403
 
 
-async def test_readonly_ssl_dir_returns_clear_400(tmp_path: Path) -> None:
+async def test_readonly_ssl_dir_returns_clear_400(tmp_path: Path, socket_enabled) -> None:
     ro_dir = tmp_path / "ro_ssl"
     ro_dir.mkdir()
     ro_dir.chmod(0o555)

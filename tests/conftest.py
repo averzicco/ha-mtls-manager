@@ -114,3 +114,12 @@ def install_ha_stubs() -> None:
 
 
 install_ha_stubs()
+
+
+if not HAS_REAL_HA:
+    import pytest
+
+    @pytest.fixture
+    def socket_enabled() -> None:
+        """No-op fallback when pytest-homeassistant-custom-component is not installed."""
+        return None

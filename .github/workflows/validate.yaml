@@ -30,6 +30,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -e ".[ha]"
+      - run: pip install "pytest-homeassistant-custom-component>=0.13.200" "mypy>=1.13.0"
       - run: mypy custom_components/mtls_manager
       - run: pytest -v
