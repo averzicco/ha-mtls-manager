@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -24,10 +25,10 @@ from .manager import MtlsManager
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
+    entry: ConfigEntry[MtlsManager],
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    manager: MtlsManager = hass.data[DOMAIN]["manager"]
+    manager: MtlsManager = entry.runtime_data
     async_add_entities(
         [
             MtlsCaExpiryDaysSensor(manager, entry.entry_id),
@@ -43,7 +44,7 @@ class _BaseMtlsSensor(SensorEntity):
     def __init__(self, manager: MtlsManager, entry_id: str) -> None:
         self._manager = manager
         self._entry_id = entry_id
-        self._unsub = None
+        self._unsub: Callable[[], None] | None = None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
             name="mTLS Client CA Manager",
@@ -67,7 +68,7 @@ class _BaseMtlsSensor(SensorEntity):
 
 
 class MtlsCaExpiryDaysSensor(_BaseMtlsSensor):
-    _attr_name = "CA Expiry"
+    _attr_translation_key = "ca_expiry"
     _attr_icon = "mdi:certificate"
     _attr_native_unit_of_measurement = UnitOfTime.DAYS
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -100,7 +101,7 @@ class MtlsCaExpiryDaysSensor(_BaseMtlsSensor):
 
 
 class MtlsActiveDevicesSensor(_BaseMtlsSensor):
-    _attr_name = "Active Devices"
+    _attr_translation_key = "active_devices"
     _attr_icon = "mdi:devices"
     _attr_state_class = SensorStateClass.MEASUREMENT
 
@@ -128,7 +129,7 @@ class MtlsActiveDevicesSensor(_BaseMtlsSensor):
 
 
 class MtlsCrlNextUpdateSensor(_BaseMtlsSensor):
-    _attr_name = "CRL Next Update"
+    _attr_translation_key = "crl_next_update"
     _attr_icon = "mdi:shield-refresh"
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 

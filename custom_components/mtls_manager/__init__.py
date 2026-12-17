@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import logging
 from pathlib import Path
+from typing import Any
 
 import voluptuous as vol
 
@@ -12,13 +14,14 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
-from .cloudflare import CloudflareClient
+from .cloudflare import CloudflareAuthError, CloudflareClient
 from .const import (
     CONF_CF_API_TOKEN,
     CONF_CF_ZONE_ID,
@@ -36,19 +39,48 @@ from .const import (
     STORAGE_VERSION,
     VERSION,
 )
+from .crypto import utc_now
 from .http_views import ALL_VIEWS
 from .manager import MtlsManager
 
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [Platform.SENSOR]
+CA_EXPIRY_WARNING_DAYS = 30
+
+type MtlsConfigEntry = ConfigEntry[MtlsManager]
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+def _sync_ca_expiry_issue(hass: HomeAssistant, manager: MtlsManager) -> None:
+    """Create or clear a Repair issue if the Local CA expires within 30 days."""
+    ca = manager.get_public_ca()
+    if not ca:
+        ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
+        return
+    expires = datetime.fromisoformat(ca["not_after"])
+    days_remaining = max(0, int((expires - utc_now()).total_seconds() // 86400))
+    if days_remaining <= CA_EXPIRY_WARNING_DAYS:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "ca_expiring_soon",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="ca_expiring_soon",
+            translation_placeholders={
+                "subject_cn": ca["subject_cn"],
+                "days_remaining": str(days_remaining),
+            },
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "ca_expiring_soon")
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool:
     """Set up mTLS Client CA Manager from a config entry."""
     config = {**entry.data, **entry.options}
 
-    store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
+    store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY, private=True)
 
     cf_client: CloudflareClient | None = None
     zone_id = str(config.get(CONF_CF_ZONE_ID, "")).strip()
@@ -58,6 +90,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     def _notify_updated() -> None:
         async_dispatcher_send(hass, SIGNAL_UPDATED)
+        _sync_ca_expiry_issue(hass, manager)
 
     manager = MtlsManager(
         store=store,
@@ -66,10 +99,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         run_in_executor=hass.async_add_executor_job,
         on_update=_notify_updated,
     )
-    await manager.async_load()
+    try:
+        await manager.async_load()
+    except OSError as exc:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            "crl_write_failed",
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="crl_write_failed",
+            translation_placeholders={
+                "ssl_dir": str(manager.ssl_dir),
+                "error": str(exc.strerror or exc),
+            },
+        )
+    else:
+        ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
+
+    _sync_ca_expiry_issue(hass, manager)
+
+    entry.runtime_data = manager
 
     domain_data = hass.data.setdefault(DOMAIN, {})
     domain_data["manager"] = manager
+    domain_data["entry"] = entry
 
     # Register HTTP API views & static frontend bundle once per HA lifetime
     if not domain_data.get("http_registered"):
@@ -93,12 +147,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         require_admin=True,
     )
 
-    # Schedule daily CRL auto-refresh
-    async def _daily_crl_refresh(_now) -> None:
+    # Schedule daily CRL auto-refresh + CA expiry check
+    async def _daily_crl_refresh(_now: datetime) -> None:
+        _sync_ca_expiry_issue(hass, manager)
         try:
             next_update = await manager.async_refresh_crl()
             if next_update:
+                ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
                 _LOGGER.debug("Refreshed CRL (nextUpdate=%s)", next_update.isoformat())
+        except OSError as exc:
+            ir.async_create_issue(
+                hass,
+                DOMAIN,
+                "crl_write_failed",
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="crl_write_failed",
+                translation_placeholders={
+                    "ssl_dir": str(manager.ssl_dir),
+                    "error": str(exc.strerror or exc),
+                },
+            )
+            _LOGGER.error("Failed to write mTLS CRL to %s: %s", manager.ssl_dir, exc)
         except Exception:
             _LOGGER.exception("Failed to refresh mTLS CRL")
 
@@ -108,9 +178,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Register admin-only HA services
     async def _svc_refresh_crl(_call: ServiceCall) -> None:
         await manager.async_refresh_crl()
+        ir.async_delete_issue(hass, DOMAIN, "crl_write_failed")
 
     async def _svc_revoke_device(call: ServiceCall) -> None:
-        await manager.async_revoke_device(int(call.data["device_id"]))
+        try:
+            await manager.async_revoke_device(int(call.data["device_id"]))
+        except CloudflareAuthError:
+            entry.async_start_reauth(hass)
+            raise
 
     async def _svc_rotate_ca(call: ServiceCall) -> None:
         cn = call.data.get("common_name")
@@ -137,11 +212,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def _async_reload_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> None:
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: MtlsConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     domain_data = hass.data.get(DOMAIN, {})
@@ -155,4 +230,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.services.async_remove(DOMAIN, svc)
 
     domain_data.pop("manager", None)
+    domain_data.pop("entry", None)
     return unload_ok

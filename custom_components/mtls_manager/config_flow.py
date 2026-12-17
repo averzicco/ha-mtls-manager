@@ -1,18 +1,25 @@
-"""Config flow and options flow for mTLS Client CA Manager."""
+"""Config flow, options flow, and reauth flow for mTLS Client CA Manager."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 import re
 from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .cloudflare import CloudflareAuthError, CloudflareClient, CloudflareError
 from .const import (
     CF_API_TOKEN_TEMPLATE_URL,
     CONF_CA_COMMON_NAME,
@@ -59,6 +66,31 @@ def _validate_cf_zone_id(raw_zone_id: str) -> str | None:
     return None
 
 
+async def _validate_cloudflare_credentials(
+    hass: HomeAssistant, zone_id: str, api_token: str
+) -> dict[str, str]:
+    """Validate Cloudflare Zone ID & API Token pair and test against Cloudflare API."""
+    z = zone_id.strip()
+    t = api_token.strip()
+    if not z and not t:
+        return {}
+    if z and not t:
+        return {CONF_CF_API_TOKEN: "cf_token_required"}
+    if t and not z:
+        return {CONF_CF_ZONE_ID: "cf_zone_required"}
+    if zone_err := _validate_cf_zone_id(z):
+        return {CONF_CF_ZONE_ID: zone_err}
+
+    client = CloudflareClient(async_get_clientsession(hass), z, t)
+    try:
+        await client.verify_credentials()
+    except CloudflareAuthError:
+        return {CONF_CF_API_TOKEN: "cf_invalid_auth"}
+    except CloudflareError:
+        return {"base": "cf_cannot_connect"}
+    return {}
+
+
 def _build_schema(defaults: dict[str, Any], *, include_token_default: bool) -> vol.Schema:
     password_selector = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
@@ -87,11 +119,13 @@ def _build_schema(defaults: dict[str, Any], *, include_token_default: bool) -> v
 
 
 class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle initial setup of mTLS Client CA Manager."""
+    """Handle initial setup and reauth of mTLS Client CA Manager."""
 
     VERSION = 1
 
-    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         if self._async_current_entries():
             return self.async_abort(reason="single_instance_allowed")
 
@@ -102,8 +136,14 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             if err:
                 errors[CONF_SSL_DIR] = err
-            if zone_err := _validate_cf_zone_id(str(user_input.get(CONF_CF_ZONE_ID, ""))):
-                errors[CONF_CF_ZONE_ID] = zone_err
+
+            cf_errors = await _validate_cloudflare_credentials(
+                self.hass,
+                str(user_input.get(CONF_CF_ZONE_ID, "")),
+                str(user_input.get(CONF_CF_API_TOKEN, "")),
+            )
+            errors.update(cf_errors)
+
             if not errors:
                 return self.async_create_entry(
                     title="mTLS Client CA Manager",
@@ -125,6 +165,40 @@ class MtlsManagerConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={"cf_token_url": CF_API_TOKEN_TEMPLATE_URL},
         )
 
+    async def async_step_reauth(
+        self, _entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle reauthentication when Cloudflare API token is rejected."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        reauth_entry = self._get_reauth_entry()
+        current = {**reauth_entry.data, **reauth_entry.options}
+        zone_id = str(current.get(CONF_CF_ZONE_ID, "")).strip()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            new_token = str(user_input.get(CONF_CF_API_TOKEN, "")).strip()
+            errors.update(await _validate_cloudflare_credentials(self.hass, zone_id, new_token))
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    reauth_entry,
+                    data_updates={CONF_CF_API_TOKEN: new_token},
+                    options={**reauth_entry.options, CONF_CF_API_TOKEN: new_token},
+                )
+
+        password_selector = selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_CF_API_TOKEN): password_selector}),
+            errors=errors,
+            description_placeholders={"cf_token_url": CF_API_TOKEN_TEMPLATE_URL},
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
@@ -137,7 +211,9 @@ class MtlsManagerOptionsFlow(OptionsFlow):
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
 
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         current = {**self._entry.data, **self._entry.options}
         errors: dict[str, str] = {}
 
@@ -147,15 +223,22 @@ class MtlsManagerOptionsFlow(OptionsFlow):
             )
             if err:
                 errors[CONF_SSL_DIR] = err
-            if zone_err := _validate_cf_zone_id(str(user_input.get(CONF_CF_ZONE_ID, ""))):
-                errors[CONF_CF_ZONE_ID] = zone_err
+
+            updated = dict(user_input)
+            zone_id = str(updated.get(CONF_CF_ZONE_ID, "")).strip()
+            api_token = str(updated.get(CONF_CF_API_TOKEN, "")).strip()
+            # Preserve existing Cloudflare API token if left blank while Zone ID is set
+            if not api_token and zone_id:
+                api_token = str(current.get(CONF_CF_API_TOKEN, "")).strip()
+                updated[CONF_CF_API_TOKEN] = api_token
+            elif not zone_id:
+                updated[CONF_CF_API_TOKEN] = ""
+                api_token = ""
+
+            cf_errors = await _validate_cloudflare_credentials(self.hass, zone_id, api_token)
+            errors.update(cf_errors)
+
             if not errors:
-                updated = dict(user_input)
-                # Preserve existing Cloudflare API token if left blank in the password field
-                if not str(updated.get(CONF_CF_API_TOKEN, "")).strip() and str(
-                    updated.get(CONF_CF_ZONE_ID, "")
-                ).strip():
-                    updated[CONF_CF_API_TOKEN] = current.get(CONF_CF_API_TOKEN, "")
                 return self.async_create_entry(title="", data=updated)
 
         defaults = {

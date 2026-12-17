@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "mtls_manager"
-VERSION = "0.1.4"
+VERSION = "0.2.0"
 
 CF_API_TOKEN_TEMPLATE_URL = (
     "https://dash.cloudflare.com/profile/api-tokens"

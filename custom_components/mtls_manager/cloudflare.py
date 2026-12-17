@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote
 
 import aiohttp
@@ -10,6 +11,10 @@ import aiohttp
 
 class CloudflareError(RuntimeError):
     """Raised when the Cloudflare Client Certificates API returns an error."""
+
+
+class CloudflareAuthError(CloudflareError):
+    """Raised when Cloudflare rejects authentication or permissions (401/403)."""
 
 
 @dataclass(frozen=True)
@@ -27,6 +32,19 @@ class CloudflareListedCert:
     serial_number: str
     issued_on: str
     expires_on: str
+
+
+def _extract_error_msg(data: dict[str, Any], resp: aiohttp.ClientResponse) -> str:
+    errors = data.get("errors") or []
+    return (
+        "; ".join(
+            str(e.get("message", ""))
+            for e in errors
+            if isinstance(e, dict) and e.get("message")
+        )
+        or resp.reason
+        or f"HTTP {resp.status}"
+    )
 
 
 class CloudflareClient:
@@ -48,6 +66,38 @@ class CloudflareClient:
             "Content-Type": "application/json",
         }
 
+    async def _parse_json(self, resp: aiohttp.ClientResponse) -> dict[str, Any]:
+        try:
+            data = await resp.json()
+        except Exception as exc:
+            raise CloudflareError(
+                f"Cloudflare API returned non-JSON response (HTTP {resp.status})"
+            ) from exc
+        if not isinstance(data, dict):
+            raise CloudflareError(f"Cloudflare API returned unexpected JSON (HTTP {resp.status})")
+        return data
+
+    def _raise_for_error(self, data: dict[str, Any], resp: aiohttp.ClientResponse, prefix: str) -> None:
+        if resp.status in (401, 403):
+            raise CloudflareAuthError(f"Cloudflare authentication error: {_extract_error_msg(data, resp)}")
+        if resp.status >= 400 or not data.get("success"):
+            raise CloudflareError(f"{prefix}: {_extract_error_msg(data, resp)}")
+
+    async def verify_credentials(self) -> None:
+        """Verify Zone ID and API Token permissions with a lightweight GET."""
+        url = (
+            f"{self.BASE_URL}/zones/{quote(self.zone_id, safe='')}"
+            "/client_certificates?per_page=1&page=1"
+        )
+        try:
+            async with self._session.get(
+                url, headers=self._headers(), timeout=aiohttp.ClientTimeout(total=15)
+            ) as resp:
+                data = await self._parse_json(resp)
+                self._raise_for_error(data, resp, "Cloudflare API error")
+        except aiohttp.ClientError as exc:
+            raise CloudflareError(f"Could not connect to Cloudflare API: {exc}") from exc
+
     async def list_client_certificates(self) -> list[CloudflareListedCert]:
         """List all client certificates in the Cloudflare zone (paginated)."""
         certs: list[CloudflareListedCert] = []
@@ -62,21 +112,8 @@ class CloudflareClient:
             async with self._session.get(
                 url, headers=self._headers(), timeout=aiohttp.ClientTimeout(total=30)
             ) as resp:
-                try:
-                    data = await resp.json()
-                except Exception as exc:
-                    raise CloudflareError(
-                        f"Cloudflare API returned non-JSON response (HTTP {resp.status})"
-                    ) from exc
-
-                if resp.status >= 400 or not data.get("success"):
-                    errors = data.get("errors") or []
-                    msg = "; ".join(
-                        str(e.get("message", ""))
-                        for e in errors
-                        if isinstance(e, dict) and e.get("message")
-                    ) or resp.reason or f"HTTP {resp.status}"
-                    raise CloudflareError(f"Cloudflare list error: {msg}")
+                data = await self._parse_json(resp)
+                self._raise_for_error(data, resp, "Cloudflare list error")
 
                 items = data.get("result") or []
                 for item in items:
@@ -118,23 +155,11 @@ class CloudflareClient:
         async with self._session.post(
             url, headers=self._headers(), json=payload, timeout=aiohttp.ClientTimeout(total=30)
         ) as resp:
-            try:
-                data = await resp.json()
-            except Exception as exc:
-                raise CloudflareError(
-                    f"Cloudflare API returned non-JSON response (HTTP {resp.status})"
-                ) from exc
-
+            data = await self._parse_json(resp)
+            self._raise_for_error(data, resp, "Cloudflare API error")
             result = data.get("result") or {}
-            if resp.status >= 400 or not data.get("success") or not result.get("certificate"):
-                errors = data.get("errors") or []
-                msg = "; ".join(
-                    str(e.get("message", ""))
-                    for e in errors
-                    if isinstance(e, dict) and e.get("message")
-                ) or resp.reason or f"HTTP {resp.status}"
-                raise CloudflareError(f"Cloudflare API error: {msg}")
-
+            if not result.get("certificate"):
+                raise CloudflareError("Cloudflare API returned no certificate")
             return CloudflareCertResult(
                 cf_cert_id=str(result.get("id", "")),
                 cert_pem=str(result["certificate"]),
@@ -151,18 +176,5 @@ class CloudflareClient:
         async with self._session.delete(
             url, headers=self._headers(), timeout=aiohttp.ClientTimeout(total=30)
         ) as resp:
-            try:
-                data = await resp.json()
-            except Exception as exc:
-                raise CloudflareError(
-                    f"Cloudflare API returned non-JSON response (HTTP {resp.status})"
-                ) from exc
-
-            if resp.status >= 400 or not data.get("success"):
-                errors = data.get("errors") or []
-                msg = "; ".join(
-                    str(e.get("message", ""))
-                    for e in errors
-                    if isinstance(e, dict) and e.get("message")
-                ) or resp.reason or f"HTTP {resp.status}"
-                raise CloudflareError(f"Cloudflare revocation error: {msg}")
+            data = await self._parse_json(resp)
+            self._raise_for_error(data, resp, "Cloudflare revocation error")
