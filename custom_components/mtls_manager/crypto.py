@@ -127,14 +127,24 @@ def split_pem_certificates(pem_bundle: str) -> list[x509.Certificate]:
     return certs
 
 
+MAX_CN_LENGTH = 64
+
+
+def _validate_cn(raw_cn: str, label: str) -> str:
+    cn = raw_cn.strip()
+    if not cn:
+        raise ValueError(f"{label} must not be empty")
+    if len(cn) > MAX_CN_LENGTH:
+        raise ValueError(f"{label} must be {MAX_CN_LENGTH} characters or fewer (RFC 5280)")
+    return cn
+
+
 def create_ca(
     common_name: str,
-    validity_days: int = 3650,
+    validity_days: int = 7300,
 ) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
     """Create a Python 3.13+ VERIFY_X509_STRICT-compliant ECDSA P-256 Client CA."""
-    cn = common_name.strip()
-    if not cn:
-        raise ValueError("CA Common Name must not be empty")
+    cn = _validate_cn(common_name, "CA Common Name")
 
     ca_key = generate_ec_p256_key()
     now = utc_now()
@@ -186,6 +196,10 @@ def sign_client_public_key(
 ) -> x509.Certificate:
     """Sign a client leaf certificate with strict clientAuth X.509v3 extensions."""
     now = utc_now()
+    ca_expiry = ca_cert.not_valid_after_utc
+    if ca_expiry <= now:
+        raise ValueError("Client CA has expired; rotate the CA before issuing new certificates")
+    leaf_expiry = min(now + timedelta(days=validity_days), ca_expiry)
     ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
 
     return (
@@ -195,7 +209,7 @@ def sign_client_public_key(
         .public_key(public_key)  # type: ignore[arg-type]
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=validity_days))
+        .not_valid_after(leaf_expiry)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=False)
         .add_extension(
             x509.KeyUsage(
@@ -235,9 +249,7 @@ def issue_local_client_cert(
     validity_days: int = 3650,
 ) -> tuple[ec.EllipticCurvePrivateKey, x509.Certificate]:
     """Generate an ephemeral ECDSA P-256 key and signed client certificate."""
-    cn = device_name.strip()
-    if not cn:
-        raise ValueError("Device name must not be empty")
+    cn = _validate_cn(device_name, "Device name")
     key = generate_ec_p256_key()
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
     cert = sign_client_public_key(
@@ -252,9 +264,7 @@ def issue_local_client_cert(
 
 def create_csr(device_name: str) -> tuple[ec.EllipticCurvePrivateKey, str]:
     """Generate an ephemeral ECDSA P-256 key and PKCS#10 CSR PEM."""
-    cn = device_name.strip()
-    if not cn:
-        raise ValueError("Device name must not be empty")
+    cn = _validate_cn(device_name, "Device name")
     key = generate_ec_p256_key()
     csr = (
         x509.CertificateSigningRequestBuilder()
@@ -304,6 +314,7 @@ def build_crl(
     ca_cert: x509.Certificate,
     revoked_entries: list[tuple[str, datetime]],
     validity_days: int = 30,
+    crl_number: int = 1,
 ) -> tuple[x509.CertificateRevocationList, bytes, datetime]:
     """Sign a fresh X.509v2 CRL containing all revoked local-CA serial numbers."""
     now = utc_now()
@@ -319,6 +330,9 @@ def build_crl(
     ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
     builder = builder.add_extension(
         x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),
+        critical=False,
+    ).add_extension(
+        x509.CRLNumber(max(1, int(crl_number))),
         critical=False,
     )
 

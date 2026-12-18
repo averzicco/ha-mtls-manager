@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 DOMAIN = "mtls_manager"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 CF_API_TOKEN_TEMPLATE_URL = (
     "https://dash.cloudflare.com/profile/api-tokens"
@@ -30,6 +30,7 @@ CA_MODE_BOTH = "both"
 DEFAULT_CA_MODE = CA_MODE_LOCAL
 
 DEFAULT_CA_COMMON_NAME = "Home Assistant Client CA"
+DEFAULT_CA_VALIDITY_DAYS = 7300
 DEFAULT_VALIDITY_DAYS = 3650
 DEFAULT_CRL_VALIDITY_DAYS = 30
 

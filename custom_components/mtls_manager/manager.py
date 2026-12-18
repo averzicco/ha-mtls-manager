@@ -22,6 +22,7 @@ from .const import (
     CONF_SSL_DIR,
     DEFAULT_CA_COMMON_NAME,
     DEFAULT_CA_MODE,
+    DEFAULT_CA_VALIDITY_DAYS,
     DEFAULT_CRL_VALIDITY_DAYS,
     DEFAULT_VALIDITY_DAYS,
 )
@@ -207,7 +208,22 @@ class MtlsManager:
                 soonest = (dev, days)
         return soonest
 
+    async def async_get_status(self) -> dict[str, Any]:
+        """Return status without blocking the event loop on filesystem checks."""
+        if self.local_ca_enabled:
+            ca_exists, crl_exists = await self._exec(
+                lambda: (self.ssl_ca_path.is_file(), self.ssl_crl_path.is_file())
+            )
+        else:
+            ca_exists, crl_exists = False, False
+        return self._build_status(ssl_ca_exists=ca_exists, ssl_crl_exists=crl_exists)
+
     def get_status(self) -> dict[str, Any]:
+        ca_exists = self.ssl_ca_path.is_file() if self.local_ca_enabled else False
+        crl_exists = self.ssl_crl_path.is_file() if self.local_ca_enabled else False
+        return self._build_status(ssl_ca_exists=ca_exists, ssl_crl_exists=crl_exists)
+
+    def _build_status(self, *, ssl_ca_exists: bool, ssl_crl_exists: bool) -> dict[str, Any]:
         devices = self.list_devices()
         active_count = sum(1 for d in devices if d["status"] == "active")
         return {
@@ -219,8 +235,8 @@ class MtlsManager:
             "ssl_dir": str(self.ssl_dir),
             "ssl_ca_path": str(self.ssl_ca_path),
             "ssl_crl_path": str(self.ssl_crl_path),
-            "ssl_ca_exists": self.ssl_ca_path.is_file() if self.local_ca_enabled else False,
-            "ssl_crl_exists": self.ssl_crl_path.is_file() if self.local_ca_enabled else False,
+            "ssl_ca_exists": ssl_ca_exists,
+            "ssl_crl_exists": ssl_crl_exists,
             "ca_common_name": self.ca_common_name,
             "default_validity_days": self.default_validity_days,
             "crl_validity_days": self.crl_validity_days,
@@ -246,7 +262,7 @@ class MtlsManager:
                         dev["status"] = "revoked"
                         dev["revoked_at"] = dev.get("revoked_at") or now_iso
 
-            ca_key, ca_cert = await self._exec(create_ca, cn, 3650)
+            ca_key, ca_cert = await self._exec(create_ca, cn, DEFAULT_CA_VALIDITY_DAYS)
             meta = cert_to_metadata(ca_cert)
             ca_key_pem = private_key_to_pem(ca_key)
 
@@ -256,6 +272,7 @@ class MtlsManager:
                     ca_cert=ca_cert,
                     revoked_entries=[],
                     validity_days=self.crl_validity_days,
+                    crl_number=1,
                 )
             )
 
@@ -272,6 +289,7 @@ class MtlsManager:
                 "not_after": meta.not_after.isoformat(),
                 "cert_pem": meta.cert_pem,
                 "key_pem": ca_key_pem,  # Stored ONLY in HA private .storage
+                "crl_number": 1,
                 "crl_next_update": next_update.isoformat(),
                 "created_at": utc_now().isoformat(),
             }
@@ -304,15 +322,18 @@ class MtlsManager:
             rev_iso = dev.get("revoked_at") or utc_now().isoformat()
             revoked_entries.append((dev["serial_hex"], datetime.fromisoformat(rev_iso)))
 
+        next_crl_number = int(ca.get("crl_number", 0)) + 1
         _, crl_bytes, next_update = await self._exec(
             lambda: build_crl(
                 ca_key=ca_key,
                 ca_cert=ca_cert,
                 revoked_entries=revoked_entries,
                 validity_days=self.crl_validity_days,
+                crl_number=next_crl_number,
             )
         )
         await self._exec(atomic_write_bytes, self.ssl_crl_path, crl_bytes, 0o644)
+        ca["crl_number"] = next_crl_number
         ca["crl_next_update"] = next_update.isoformat()
         await self._async_save()
         return next_update

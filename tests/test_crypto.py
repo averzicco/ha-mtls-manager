@@ -110,6 +110,28 @@ def test_ca_and_leaf_x509_extensions() -> None:
     ca_key, ca_cert = create_ca("Test HA Client CA")
     assert isinstance(ca_key.curve, ec.SECP256R1)
     assert isinstance(ca_cert.signature_hash_algorithm, hashes.SHA256)
+    # Default CA validity is 20 years (7300 days)
+    assert (ca_cert.not_valid_after_utc - ca_cert.not_valid_before_utc).days >= 7299
+
+    # RFC 5280 64-char CN enforcement
+    with pytest.raises(ValueError, match="64 characters"):
+        create_ca("A" * 65)
+    with pytest.raises(ValueError, match="64 characters"):
+        issue_local_client_cert(ca_key=ca_key, ca_cert=ca_cert, device_name="B" * 65)
+
+    # Leaf expiry is clamped to issuing CA's expiry
+    short_ca_key, short_ca_cert = create_ca("Short CA", validity_days=30)
+    _, clamped_leaf = issue_local_client_cert(
+        ca_key=short_ca_key, ca_cert=short_ca_cert, device_name="Clamped Phone", validity_days=365
+    )
+    assert clamped_leaf.not_valid_after_utc <= short_ca_cert.not_valid_after_utc
+
+    # CRL includes monotonic CRLNumber extension (RFC 5280 §5.2.3)
+    crl, _, _ = build_crl(
+        ca_key=ca_key, ca_cert=ca_cert, revoked_entries=[], crl_number=7
+    )
+    crl_num = crl.extensions.get_extension_for_class(x509.CRLNumber).value
+    assert crl_num.crl_number == 7
 
     bc = ca_cert.extensions.get_extension_for_class(x509.BasicConstraints)
     assert bc.critical is True and bc.value.ca is True

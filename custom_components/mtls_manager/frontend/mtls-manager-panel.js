@@ -335,9 +335,18 @@ function esc(str) {
 
 function generatePassword() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-  const bytes = new Uint8Array(18);
-  crypto.getRandomValues(bytes);
-  const pw = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+  const limit = 256 - (256 % alphabet.length); // 228: avoids modulo bias
+  const chars = [];
+  const buf = new Uint8Array(32);
+  while (chars.length < 18) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && chars.length < 18; i++) {
+      if (buf[i] < limit) {
+        chars.push(alphabet[buf[i] % alphabet.length]);
+      }
+    }
+  }
+  const pw = chars.join("");
   return `${pw.slice(0, 6)}-${pw.slice(6, 12)}-${pw.slice(12, 18)}`;
 }
 
@@ -588,7 +597,7 @@ class MtlsManagerPanel extends HTMLElement {
               <div class="card">
                 <details class="optional-local">
                   <summary>Optional: Set up a Local Client CA (for Home Assistant Link, Nginx, or Caddy)</summary>
-                  <p class="muted" style="margin-top:10px">Not required when using Cloudflare Managed CA. Initialize a 10-year ECDSA P-256 Local CA only if you also use HA Link or a self-hosted reverse proxy.</p>
+                  <p class="muted" style="margin-top:10px">Not required when using Cloudflare Managed CA. Initialize a 20-year ECDSA P-256 Local CA only if you also use HA Link or a self-hosted reverse proxy.</p>
                   <form id="form-init-ca" class="form-row">
                     <label>
                       <span>CA Common Name (CN)</span>
@@ -613,7 +622,7 @@ class MtlsManagerPanel extends HTMLElement {
               </div>
               ${!ca ? `
                 <div class="steps">
-                  <div class="step"><strong>1. Initialize Client CA</strong>Generates a 10-year ECDSA P-256 CA and writes <code>${esc(caPath)}</code>.</div>
+                  <div class="step"><strong>1. Initialize Client CA</strong>Generates a 20-year ECDSA P-256 CA and writes <code>${esc(caPath)}</code>.</div>
                   <div class="step"><strong>2. Configure HA or Proxy</strong>Point HA Network settings, Nginx, or Caddy to <code>${esc(caPath)}</code>.</div>
                   <div class="step"><strong>3. Issue Device .p12s</strong>Generate one-time password-protected bundles for each phone or laptop.</div>
                 </div>

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
 import voluptuous as vol
@@ -65,9 +66,10 @@ def _check_ssl_dir_writable(raw_path: str) -> str | None:
         return "invalid_ssl_dir"
     try:
         p.mkdir(parents=True, exist_ok=True)
-        probe = p / ".mtls_manager_write_test"
-        probe.write_bytes(b"")
-        probe.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(
+            prefix=".mtls_write_test_", dir=str(p), delete=True
+        ):
+            pass
     except OSError:
         return "ssl_dir_not_writable"
     return None

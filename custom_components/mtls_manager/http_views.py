@@ -71,7 +71,7 @@ class MtlsStatusView(HomeAssistantView):
         mgr = _get_manager(request.app["hass"])
         if mgr is None:
             return web.json_response({"error": "Integration not loaded"}, status=503)
-        return web.json_response(mgr.get_status())
+        return web.json_response(await mgr.async_get_status())
 
 
 class MtlsCaInitView(HomeAssistantView):
